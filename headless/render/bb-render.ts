@@ -257,7 +257,12 @@ export function buildRenderArgs(request: IRenderRequest): string[] {
     "-o",
     request.output,
     "--quiet",
-    ...optional.flatMap(([flag, value]) => (value === undefined ? [] : [flag, String(value)])),
+    // Emit `--flag=<value>` when a value starts with "-" (e.g. negative azimuth/elevation) so parseArgs never treats it as a flag.
+    ...optional.flatMap(([flag, value]) => {
+      if (value === undefined) return [];
+      const text = String(value);
+      return text.startsWith("-") ? [`${flag}=${text}`] : [flag, text];
+    }),
     ...clip,
     ...focus,
     ...shadows,

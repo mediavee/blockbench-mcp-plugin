@@ -535,6 +535,27 @@ describe("bb-render bridge", () => {
     ]);
   });
 
+  test("encodes negative azimuth and elevation with = so parseArgs never rejects them", async () => {
+    const { parseArgs } = await import("node:util");
+    const { normalizeRenderCliArgs } = await import("./render/engine/options");
+    const cliOptions = {
+      output: { type: "string", short: "o" },
+      quiet: { type: "boolean", short: "q" },
+      azimuth: { type: "string" },
+      elevation: { type: "string" },
+    } as const;
+    const args = buildRenderArgs({ input: "m.bbmodel", output: "o.png", azimuth: -35, elevation: -15 });
+    expect(args).toContain("--azimuth=-35");
+    expect(args).toContain("--elevation=-15");
+    const parsedFromBridge = parseArgs({ args, allowPositionals: true, allowNegative: true, options: cliOptions });
+    expect(parsedFromBridge.values.azimuth).toBe("-35");
+    expect(parsedFromBridge.values.elevation).toBe("-15");
+    const normalized = normalizeRenderCliArgs(["m.bbmodel", "-o", "o.png", "--azimuth", "-35", "--elevation", "-15"], cliOptions);
+    const parsedDirect = parseArgs({ args: normalized, allowPositionals: true, allowNegative: true, options: cliOptions });
+    expect(parsedDirect.values.azimuth).toBe("-35");
+    expect(parsedDirect.values.elevation).toBe("-15");
+  });
+
   test("the semaphore never exceeds its limit", async () => {
     const semaphore = new Semaphore(2);
     let active = 0;
