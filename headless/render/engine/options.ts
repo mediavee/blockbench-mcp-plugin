@@ -251,6 +251,34 @@ export function resolveOptions(raw: RenderOptionsInput & { input?: string; outpu
   return settings;
 }
 
+const NEGATIVE_NUM = /^-(?:\d|\.\d)/;
+
+/** Attaches negative numeric values (`-35`, `-.5`) to preceding string CLI options so `parseArgs` accepts `--azimuth -35`. */
+export function normalizeRenderCliArgs(
+  args: readonly string[],
+  options: Readonly<Record<string, { type: "string" | "boolean" }>>,
+): string[] {
+  const normalized: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token === "--") {
+      normalized.push(...args.slice(i));
+      break;
+    }
+    if (token.startsWith("--") && !token.includes("=") && i + 1 < args.length) {
+      const spec = options[token.slice(2)];
+      const next = args[i + 1]!;
+      if (spec?.type === "string" && NEGATIVE_NUM.test(next)) {
+        normalized.push(`${token}=${next}`);
+        i++;
+        continue;
+      }
+    }
+    normalized.push(token);
+  }
+  return normalized;
+}
+
 /**
  * Resolves the camera's azimuth and elevation in degrees, letting explicit angles override the named view.
  * Azimuths are relative to the model's front, which is -Z for Blockbench projects.

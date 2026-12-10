@@ -18,6 +18,7 @@ import {
   GROUND_MODES,
   ISOLATE_MODES,
   mergeOptions,
+  normalizeRenderCliArgs,
   PRESETS,
   RENDER_MODES,
   resolveOptions,
@@ -103,7 +104,12 @@ const OPTIONS = {
 
 /** Parses render arguments into resolved options. */
 function parseRenderArgs(args: string[]) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, allowNegative: true, options: OPTIONS });
+  const { values, positionals } = parseArgs({
+    args: normalizeRenderCliArgs(args, OPTIONS),
+    allowPositionals: true,
+    allowNegative: true,
+    options: OPTIONS,
+  });
   const options = (): RenderOptions => {
     const preset = values.preset === undefined ? {} : PRESETS[values.preset];
     if (preset === undefined) throw new Error(`Unknown preset "${values.preset}". Available: ${Object.keys(PRESETS).join(", ")}`);
