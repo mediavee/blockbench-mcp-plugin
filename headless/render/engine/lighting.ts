@@ -52,6 +52,11 @@ export const LIGHTING_PRESETS: Record<RenderOptions["lighting"]["preset"], ILigh
   },
 };
 
+/** True when any light in `preset` casts shadows (false for `game` and `flat`). */
+export function presetCastsShadows(preset: ILightingPreset): boolean {
+  return preset.lights.some((light) => light.castShadow === true);
+}
+
 /** Opacity of the WebGPU `ShadowMaterial` ground, which only darkens where the key light is blocked. */
 export const SHADOW_GROUND_OPACITY = 0.35;
 

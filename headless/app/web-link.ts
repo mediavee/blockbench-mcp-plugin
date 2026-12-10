@@ -149,6 +149,40 @@ export function linkOrNote(build: Promise<IWebAppLinks>): Promise<IWebAppLinks> 
   return build.catch((error: unknown) => ({ length: 0, note: `No web-app link: ${error instanceof Error ? error.message : String(error)}` }));
 }
 
+/** Counts encoded JSON string contents without constructing a second copy of the image. */
+function encodedImageLength(source: string): number {
+  // Standard base64 data URLs only expand on '+' and '='. Handle any other
+  // saved strings in bounded pieces with the same encoder as the full URL.
+  if (/^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]*(?![\s\S])/i.test(source)) {
+    let extra = 0;
+    for (let i = source.indexOf("+"); i !== -1; i = source.indexOf("+", i + 1)) extra += 2;
+    for (let i = source.indexOf("="); i !== -1; i = source.indexOf("=", i + 1)) extra += 2;
+    // The MIME separator is URI-encoded.
+    return source.length + extra + 2;
+  }
+  let length = 0;
+  let start = 0;
+  while (start < source.length) {
+    let end = Math.min(source.length, start + 16_384);
+    const last = source.charCodeAt(end - 1);
+    if (end < source.length && last >= 0xd800 && last <= 0xdbff) end--;
+    length += encodeFragmentValue(escapeJsonForQuery(JSON.stringify(source.slice(start, end)))).length - 6;
+    start = end;
+  }
+  return length;
+}
+
+const ENCODED_SOURCE_FIELD_LENGTH = encodeFragmentValue('"source":""').length;
+
+function textureSourceLength(texture: JsonRecord, stripped: JsonRecord): number {
+  if (!Object.hasOwn(texture, "source")) return 0;
+  const { source } = texture;
+  const length = typeof source === "string"
+    ? ENCODED_SOURCE_FIELD_LENGTH + encodedImageLength(source)
+    : encodeFragmentValue(escapeJsonForQuery(JSON.stringify({ source })).slice(1, -1)).length;
+  return length === 0 || JSON.stringify(stripped) === "{}" ? length : length + 1;
+}
+
 /**
  * Produces the tiered links for a `.bbmodel` document.
  *
@@ -157,28 +191,34 @@ export function linkOrNote(build: Promise<IWebAppLinks>): Promise<IWebAppLinks> 
  */
 export async function buildWebAppLinks(doc: Record<string, unknown>, fileName: string, options: IWebAppOptions, launcherKey: string = fileName): Promise<IWebAppLinks> {
   const name = fileName.toLowerCase().endsWith(".bbmodel") ? fileName : `${fileName}.bbmodel`;
-  const full = urlFromCompact(JSON.stringify(prepareModelForWeb(doc, false)), name, options.baseUrl);
-  if (full.length <= options.inlineMax) return { url: full, length: full.length };
+  const textures = records(doc.textures);
+  const imageLength = textures.reduce((sum, { source }) => sum + (typeof source === "string" ? source.length : 0), 0);
+  const overLimit = imageLength > Math.max(options.browserMax, options.inlineMax);
+  const prepared = prepareModelForWeb(doc, overLimit);
+  const full = overLimit ? undefined : urlFromCompact(JSON.stringify(prepared), name, options.baseUrl);
+  if (full !== undefined && full.length <= options.inlineMax) return { url: full, length: full.length };
 
-  const geometry = urlFromCompact(JSON.stringify(prepareModelForWeb(doc, true)), name, options.baseUrl);
+  const stripped = overLimit ? records(prepared.textures) : records(prepared.textures).map((texture) => withoutKeys(texture, ["source"]));
+  const geometry = urlFromCompact(JSON.stringify({ ...prepared, textures: stripped }), name, options.baseUrl);
+  const length = full?.length ?? geometry.length + textures.reduce((sum, texture, index) => sum + textureSourceLength(texture, stripped[index]), 0);
   const fits = geometry.length <= options.inlineMax;
   const geometryTier = fits ? { geometry_url: geometry } : { geometry_length: geometry.length };
   const geometryHint = fits
     ? "; geometry_url shows it without textures"
     : `; a geometry-only URL (no texture images) is ${geometry.length} characters, returned by bbmodel_web_url with inline_max ${geometry.length}`;
-  if (full.length > options.browserMax) {
+  if (full === undefined || length > options.browserMax) {
     return {
       ...geometryTier,
-      length: full.length,
-      note: `The full model needs a ${kb(full.length)} URL, over the ${kb(options.browserMax)} browsers accept. Open the file in Blockbench desktop (blockbench_launch) instead${geometryHint}.`,
+      length,
+      note: `The full model needs a ${kb(length)} URL, over the ${kb(options.browserMax)} browsers accept. Open the file in Blockbench desktop (blockbench_launch) instead${geometryHint}.`,
     };
   }
   const launcher = await writeLauncher(full, name, launcherKey, options.launcherDir);
   return {
     ...geometryTier,
     launcher,
-    length: full.length,
-    note: `The full model's URL is ${kb(full.length)}, too long to paste. Open launcher.file_url in a Chromium browser to load the complete model${geometryHint}.`,
+    length,
+    note: `The full model's URL is ${kb(length)}, too long to paste. Open launcher.file_url in a Chromium browser to load the complete model${geometryHint}.`,
   };
 }
 

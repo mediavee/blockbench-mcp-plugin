@@ -12,12 +12,40 @@ export const CAMERA_VIEWS = {
   left: { azimuth: -90, elevation: 8 },
   right: { azimuth: 90, elevation: 8 },
   "three-quarter": { azimuth: 35, elevation: 20 },
+  "three-quarter-back": { azimuth: -145, elevation: 20 },
   iso: { azimuth: 45, elevation: 35.264 },
   top: { azimuth: 0, elevation: 89.9 },
+  bottom: { azimuth: 0, elevation: -89.9 },
 } as const satisfies Record<string, { azimuth: number; elevation: number }>;
 
 /** A key of {@link CAMERA_VIEWS}. */
 export type CameraView = keyof typeof CAMERA_VIEWS;
+
+/** Visual render & diagnostic modes. */
+export const RENDER_MODES = [
+  "beauty",
+  "silhouette",
+  "value",
+  "wireframe",
+  "uv_checker",
+  "texel_density",
+  "rig",
+] as const;
+
+/** One visual diagnostic mode. */
+export type RenderMode = (typeof RENDER_MODES)[number];
+
+/** Ground plane modes. */
+export const GROUND_MODES = ["shadow", "solid", "grid", "none"] as const;
+
+/** One ground mode. */
+export type GroundMode = (typeof GROUND_MODES)[number];
+
+/** Focus isolation behavior for non-focused parts. */
+export const ISOLATE_MODES = ["none", "dim", "hide"] as const;
+
+/** One focus isolation mode. */
+export type IsolateMode = (typeof ISOLATE_MODES)[number];
 
 /** Largest output width or height in pixels. */
 export const MAX_DIMENSION = 8192;
@@ -38,6 +66,11 @@ export interface IRenderSettings {
   toneMapping: (typeof TONE_MAPPING_NAMES)[number];
   exposure: number;
   textureFilter: "auto" | "nearest" | "smooth";
+  mode: RenderMode;
+  /** Optional group or element name/UUID to frame tightly. */
+  focus?: string;
+  /** How non-focused parts are displayed when `focus` is set. */
+  isolate: IsolateMode;
   camera: {
     view: CameraView;
     azimuth?: number;
@@ -50,7 +83,7 @@ export interface IRenderSettings {
   lighting: {
     preset: "studio" | "outdoor" | "flat" | "game";
     shadows: boolean;
-    ground: "shadow" | "solid" | "none";
+    ground: GroundMode;
     groundColor: string;
   };
   animation: {
@@ -125,7 +158,7 @@ export function mergeOptions(base: Record<string, unknown>, override: Record<str
   }, { ...base });
 }
 
-const DEFAULTS: Omit<IRenderSettings, "input" | "output"> = {
+const DEFAULTS: Omit<IRenderSettings, "input" | "output" | "focus"> = {
   width: 1920,
   height: 1080,
   supersample: 2,
@@ -133,6 +166,8 @@ const DEFAULTS: Omit<IRenderSettings, "input" | "output"> = {
   toneMapping: "agx",
   exposure: 1,
   textureFilter: "auto",
+  mode: "beauty",
+  isolate: "none",
   camera: { view: "three-quarter", fov: 30, padding: 1.08, orthographic: false, fit: "auto" },
   lighting: { preset: "studio", shadows: true, ground: "shadow", groundColor: "#6b6f78" },
   animation: { start: 0 },
@@ -171,7 +206,10 @@ export function resolveOptions(raw: RenderOptionsInput & { input?: string; outpu
   const camera = raw.camera ?? {};
   const lighting = raw.lighting ?? {};
   const animation = raw.animation ?? {};
-  const background = raw.background ?? DEFAULTS.background;
+  const mode = problems.choice("mode", raw.mode, RENDER_MODES, DEFAULTS.mode);
+  // Silhouette defaults to a crisp bright canvas unless the caller explicitly asked for a background.
+  const defaultBg = mode === "silhouette" ? "#eef1f6" : DEFAULTS.background;
+  const background = raw.background ?? defaultBg;
   if (background !== "transparent" && !HEX_COLOR.test(background)) problems.list.push('  background: expected a #rgb/#rrggbb hex color or "transparent"');
   if (typeof raw.input !== "string" || raw.input.length === 0) problems.list.push("  input: required");
   if (typeof raw.output !== "string" || raw.output.length === 0) problems.list.push("  output: required");
@@ -186,6 +224,9 @@ export function resolveOptions(raw: RenderOptionsInput & { input?: string; outpu
     toneMapping: problems.choice("toneMapping", raw.toneMapping, TONE_MAPPING_NAMES, DEFAULTS.toneMapping),
     exposure: problems.number("exposure", raw.exposure, DEFAULTS.exposure, 0.01, 100),
     textureFilter: problems.choice("textureFilter", raw.textureFilter, ["auto", "nearest", "smooth"], DEFAULTS.textureFilter),
+    mode,
+    ...(raw.focus === undefined || raw.focus === "" ? {} : { focus: raw.focus }),
+    isolate: problems.choice("isolate", raw.isolate, ISOLATE_MODES, DEFAULTS.isolate),
     camera: {
       view: problems.choice("camera.view", camera.view, Object.keys(CAMERA_VIEWS) as CameraView[], DEFAULTS.camera.view),
       ...(camera.azimuth === undefined ? {} : { azimuth: problems.number("camera.azimuth", camera.azimuth, 0, -3600, 3600) }),
@@ -198,7 +239,7 @@ export function resolveOptions(raw: RenderOptionsInput & { input?: string; outpu
     lighting: {
       preset: problems.choice("lighting.preset", lighting.preset, ["studio", "outdoor", "flat", "game"], DEFAULTS.lighting.preset),
       shadows: lighting.shadows ?? DEFAULTS.lighting.shadows,
-      ground: problems.choice("lighting.ground", lighting.ground, ["shadow", "solid", "none"], DEFAULTS.lighting.ground),
+      ground: problems.choice("lighting.ground", lighting.ground, GROUND_MODES, DEFAULTS.lighting.ground),
       groundColor: lighting.groundColor ?? DEFAULTS.lighting.groundColor,
     },
     animation: {

@@ -254,7 +254,9 @@ export const keyframeSchema = z
     data_points: z.array(dataPointSchema).default([]),
     interpolation: z.string().default("linear"),
     bezier_left_value: vec3Schema.optional(),
+    bezier_left_time: vec3Schema.optional(),
     bezier_right_value: vec3Schema.optional(),
+    bezier_right_time: vec3Schema.optional(),
   })
   .passthrough();
 

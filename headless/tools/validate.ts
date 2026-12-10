@@ -37,8 +37,9 @@ const validateTool = defineTool({
   name: "bbmodel_validate",
   title: "Validate Model",
   description: [
-    "Runs geometry gates on a .bbmodel file in its rest pose and reports every violation by node name.",
-    "Gates: outliner (broken references, duplicate UUIDs), unlisted_nodes, degenerate (slivers, inverted cubes), block_limits (Java or Bedrock block size), floating (parts touching nothing in the main body), interpenetration (deep overlaps across groups), mirror (left/right parts that are not mirror images).",
+    "Runs exact OBB/SAT geometry gates on a .bbmodel file in its rest pose and reports every violation by node name.",
+    "Gates: outliner (broken references, duplicate UUIDs), unlisted_nodes, degenerate (slivers, inverted cubes), block_limits (Java or Bedrock block size), floating (OBB contact), interpenetration (15-axis SAT across groups), mirror (bidirectional left/right geometry and group pivot symmetry), z_fighting (coplanar overlapping faces), uv_texture (broken links, bounds, stretch, texel density, transparent UV regions, partial UV overlaps), rig_sanity (empty groups, off-bounds or detached pivots).",
+    "Hidden/non-exported guide elements are excluded by default unless include_hidden is true.",
     "self_test plants each gate's defect into a copy and confirms the gate catches it; a gate that does not discriminate on this model should not be trusted.",
     "GeckoLib rules run automatically for geckolib_model files.",
   ].join(" "),
@@ -53,6 +54,7 @@ const validateTool = defineTool({
     allow_planes: z.boolean().default(true).describe("Zero-thickness planes are intentional (leaves, decals)."),
     interpenetration_depth: z.number().positive().default(0.55),
     material_key: z.enum(["none", "color", "texture"]).default("none").describe("Exempt overlapping parts that share this material key."),
+    include_hidden: z.boolean().default(false).describe("Include hidden (visibility: false) or non-exported (export: false) elements."),
     self_test: z.boolean().default(false),
     geckolib: z.boolean().optional().describe("Force GeckoLib rules on or off."),
   },
@@ -70,6 +72,7 @@ const validateTool = defineTool({
       allowPlanes: args.allow_planes,
       interpenetrationDepth: args.interpenetration_depth,
       materialKey: args.material_key,
+      includeHidden: args.include_hidden,
     } as const;
     const gates = args.gates ?? [...GEOMETRY_GATE_IDS];
     const results = runGeometryGates(doc, options, gates);
@@ -91,9 +94,9 @@ const validateAnimationsTool = defineTool({
   name: "bbmodel_validate_animations",
   title: "Validate Animations",
   description: [
-    "Checks animation clips by sampling them densely and measuring the posed geometry.",
-    "Gates: animated_bones_exist, keyframe_timing (out-of-range or colliding keys), ground_sink (parts dipping below the rest pose's lowest point), detachment (groups separating from the parent group they touch at rest).",
-    "Bezier keys are sampled linearly and Molang expressions other than plain numbers are skipped; both are listed in the result.",
+    "Checks animation clips in a single compiled pass with exact cubic Bezier, Molang AST evaluation, and OBB geometry measurements.",
+    "Gates: animated_bones_exist, keyframe_timing (out-of-range or colliding keys), ground_sink (parts dipping below ground), detachment (OBB separation of attached groups from their parent), loop_continuity (start vs end mismatch on looping clips), animated_interpenetration (new deep inter-group OBB penetration during playback).",
+    "Channels whose Molang expressions fail to parse or evaluate are listed in skipped_channels.",
   ].join(" "),
   parameters: {
     file: fileParam,
@@ -102,6 +105,8 @@ const validateAnimationsTool = defineTool({
     sink_tolerance: z.number().min(0).default(0.5),
     ground_y: z.number().optional().describe("Ground height; defaults to the lowest point of the rest pose."),
     detach_gap: z.number().min(0).default(1),
+    interpenetration_depth: z.number().positive().default(0.55),
+    include_hidden: z.boolean().default(false).describe("Include hidden or non-exported elements."),
   },
   readOnly: true,
   async execute(args, { store }) {
@@ -112,6 +117,8 @@ const validateAnimationsTool = defineTool({
       sinkTolerance: args.sink_tolerance,
       groundY: args.ground_y,
       detachGap: args.detach_gap,
+      interpenetrationDepth: args.interpenetration_depth,
+      includeHidden: args.include_hidden,
     });
     return {
       revision,

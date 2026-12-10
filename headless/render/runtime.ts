@@ -24,7 +24,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 /** Packages the bundled engine imports at run time, resolved from `home/node_modules`. */
 const EXTERNAL_PACKAGES = ["three", "three/*", "three-blockbench", "@rendergl/*"];
@@ -68,16 +68,47 @@ export function locateEngineDir(): string {
   return found;
 }
 
-/** Stable hash of file contents, used to decide when the install or bundle is out of date. */
-async function hashFiles(paths: readonly string[]): Promise<string> {
-  const texts = await Promise.all(paths.map(async (path) => `${path}\n${await Bun.file(path).text()}`));
+/** Stable hash of file contents using relative paths, so identical checkouts/worktrees share one cache. */
+async function hashFiles(paths: readonly string[], baseDir: string): Promise<string> {
+  const texts = await Promise.all(paths.map(async (path) => `${relative(baseDir, path).replaceAll("\\", "/")}\n${await Bun.file(path).text()}`));
   return Bun.hash(texts.join("\u0000")).toString(36);
 }
 
-/** Engine source files that feed the bundle (tests excluded). */
-async function engineSources(engineDir: string): Promise<string[]> {
+const RELATIVE_IMPORT_RE = /(?:import|export)\s+(?:type\s+)?[\s\S]*?\sfrom\s+["'](\.[^"']+)["']/g;
+
+/** Resolves a relative TS specifier to an existing `.ts` file on disk, if any. */
+function resolveLocalTs(fromFile: string, specifier: string): string | undefined {
+  const base = resolve(dirname(fromFile), specifier);
+  const candidates = base.endsWith(".ts") ? [base] : [`${base}.ts`, join(base, "index.ts")];
+  return candidates.find((candidate) => existsSync(candidate));
+}
+
+/**
+ * Engine source files that feed the bundle (tests excluded), including any local files outside
+ * `engineDir` imported via relative paths (e.g. `lib/png-codec.ts`, `headless/document/molang-eval.ts`)
+ * so cache invalidation always catches external engine dependencies.
+ */
+export async function engineSources(engineDir: string): Promise<string[]> {
   const entries = await readdir(engineDir);
-  return entries.filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts")).toSorted().map((name) => join(engineDir, name));
+  const queue = entries
+    .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+    .map((name) => resolve(engineDir, name));
+  const seen = new Set<string>(queue);
+
+  while (queue.length > 0) {
+    const file = queue.pop()!;
+    const source = await Bun.file(file).text();
+    for (const match of source.matchAll(RELATIVE_IMPORT_RE)) {
+      const specifier = match[1];
+      if (specifier === undefined) continue;
+      const target = resolveLocalTs(file, specifier);
+      if (target !== undefined && !target.endsWith(".test.ts") && !seen.has(target)) {
+        seen.add(target);
+        queue.push(target);
+      }
+    }
+  }
+  return [...seen].toSorted();
 }
 
 const readStamp = async (path: string): Promise<string | undefined> => {
@@ -159,8 +190,8 @@ export async function prepareRenderRuntime(options: IPrepareOptions = {}): Promi
   const locked = existsSync(lockfile);
   const cli = join(home, "cli.mjs");
 
-  const installHash = await hashFiles(locked ? [manifest, lockfile] : [manifest]);
-  const buildHash = await hashFiles(await engineSources(engineDir));
+  const installHash = await hashFiles(locked ? [manifest, lockfile] : [manifest], dirname(manifest));
+  const buildHash = await hashFiles(await engineSources(engineDir), engineDir);
   const upToDate = async (): Promise<boolean> =>
     (await readStamp(join(home, ".install"))) === installHash &&
     (await readStamp(join(home, ".build"))) === buildHash &&

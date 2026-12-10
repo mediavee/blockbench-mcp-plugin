@@ -225,14 +225,17 @@ function collectBones(doc: IBBModel, index: IModelIndex, notes: string[]): IExpo
       notes.push(`Skipped ${element.type} "${element.name}": Java entity models only hold cubes.`);
       return [];
     });
+  const exportedAncestors = new Map<string, IExportBone["parent"]>();
   const groupBones = groupIds.flatMap((uuid): IExportBone[] => {
     const group = index.groups.get(uuid);
     if (!group) return [];
     const parentId = index.placement.get(uuid)?.parent ?? null;
-    const parentGroup = parentId === null ? undefined : index.groups.get(parentId);
-    const parent = parentGroup && parentId !== null ? { name: names.get(parentId) ?? parentGroup.name, origin: parentGroup.origin } : undefined;
-    if (group.export === false) notes.push(`Group "${group.name}" is not exported; child bones still reference it, as in Blockbench.`);
-    return [{ name: names.get(uuid) ?? group.name, origin: group.origin, rotation: group.rotation, parent, exported: group.export !== false, isRotationSubgroup: false, cubes: cubesOf(uuid) }];
+    const parent = parentId === null ? undefined : exportedAncestors.get(parentId);
+    const name = names.get(uuid) ?? group.name;
+    const exported = group.export !== false;
+    exportedAncestors.set(uuid, exported ? { name, origin: group.origin } : parent);
+    if (!exported) notes.push(`Skipped group "${group.name}" because export is disabled.`);
+    return [{ name, origin: group.origin, rotation: group.rotation, parent, exported, isRotationSubgroup: false, cubes: cubesOf(uuid) }];
   });
   // Blockbench gathers loose cubes from Cube.all, which follows the elements array, not the outliner.
   const rootIds = new Set(directElementsOf(index, null));

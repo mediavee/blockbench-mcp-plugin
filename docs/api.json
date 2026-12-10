@@ -1,6 +1,6 @@
 {
-  "version": "1.10.0",
-  "generatedAt": "2026-10-15T21:27:49.261Z",
+  "version": "1.10.1",
+  "generatedAt": "2026-12-10T15:04:47.740Z",
   "tools": [
     {
       "name": "place_cube",
@@ -8512,6 +8512,896 @@
       }
     },
     {
+      "name": "paint_model_procedural",
+      "title": "Paint Model Procedural",
+      "description": "Paints studio-grade procedural pixel art with OKLab hue-shifted palettes, 21 built-in material recipes, coherent motifs, 1px bevel highlights, ASCII pixel glyphs, and real 3D ray-traced ambient occlusion baking — addressed semantically by element/group/glob instead of manual atlas pixels, in one reversible Undo step.",
+      "status": "stable",
+      "category": "Textures",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "parameters": {
+        "$ref": "#/definitions/paint_model_procedural",
+        "definitions": {
+          "paint_model_procedural": {
+            "type": "object",
+            "properties": {
+              "layers": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "op": {
+                          "type": "string",
+                          "const": "material"
+                        },
+                        "targets": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 1,
+                          "description": "Elements by exact name or UUID, groups by name or UUID (every face below them), or globs on those names such as \"leg_*\" or \"*\".",
+                          "markdownDescription": "Elements by exact name or UUID, groups by name or UUID (every face below them), or globs on those names such as \"leg_*\" or \"*\"."
+                        },
+                        "faces": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "north",
+                              "east",
+                              "south",
+                              "west",
+                              "up",
+                              "down"
+                            ]
+                          },
+                          "minItems": 1,
+                          "description": "Only these cube faces; defaults to all six.",
+                          "markdownDescription": "Only these cube faces; defaults to all six."
+                        },
+                        "recipe": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Recipe ID, such as oak_planks, stone_brick, forged_iron or glow_amber.",
+                          "markdownDescription": "Recipe ID, such as oak_planks, stone_brick, forged_iron or glow_amber."
+                        },
+                        "tint": {
+                          "type": "string",
+                          "pattern": "^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+                          "errorMessage": {
+                            "pattern": "Expected #rgb, #rgba, #rrggbb or #rrggbbaa."
+                          },
+                          "description": "Recolors the recipe's main ramp to this hue and saturation, keeping its values.",
+                          "markdownDescription": "Recolors the recipe's main ramp to this hue and saturation, keeping its values."
+                        },
+                        "grain": {
+                          "type": "string",
+                          "enum": [
+                            "h",
+                            "v"
+                          ],
+                          "description": "Direction of planks, grain and courses; defaults to the recipe's.",
+                          "markdownDescription": "Direction of planks, grain and courses; defaults to the recipe's."
+                        },
+                        "scale": {
+                          "type": "number",
+                          "exclusiveMinimum": 0,
+                          "maximum": 8,
+                          "description": "Motif size multiplier (default 1).",
+                          "markdownDescription": "Motif size multiplier (default 1)."
+                        },
+                        "seed": {
+                          "type": "integer",
+                          "description": "Varies the motif layout; the same seed always paints the same pixels.",
+                          "markdownDescription": "Varies the motif layout; the same seed always paints the same pixels."
+                        }
+                      },
+                      "required": [
+                        "op",
+                        "targets",
+                        "recipe"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "op": {
+                          "type": "string",
+                          "const": "fill"
+                        },
+                        "targets": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 1,
+                          "description": "Elements by exact name or UUID, groups by name or UUID (every face below them), or globs on those names such as \"leg_*\" or \"*\".",
+                          "markdownDescription": "Elements by exact name or UUID, groups by name or UUID (every face below them), or globs on those names such as \"leg_*\" or \"*\"."
+                        },
+                        "faces": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "north",
+                              "east",
+                              "south",
+                              "west",
+                              "up",
+                              "down"
+                            ]
+                          },
+                          "minItems": 1,
+                          "description": "Only these cube faces; defaults to all six.",
+                          "markdownDescription": "Only these cube faces; defaults to all six."
+                        },
+                        "color": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "\"#rrggbb\" or \"#rrggbbaa\", \"transparent\", a palette step such as \"iron:2\" (0 is the darkest), or a palette name alone for its base tone.",
+                          "markdownDescription": "\"#rrggbb\" or \"#rrggbbaa\", \"transparent\", a palette step such as \"iron:2\" (0 is the darkest), or a palette name alone for its base tone."
+                        }
+                      },
+                      "required": [
+                        "op",
+                        "targets",
+                        "color"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "op": {
+                          "type": "string",
+                          "const": "gradient"
+                        },
+                        "targets": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 1,
+                          "description": "Elements by exact name or UUID, groups by name or UUID (every face below them), or globs on those names such as \"leg_*\" or \"*\".",
+                          "markdownDescription": "Elements by exact name or UUID, groups by name or UUID (every face below them), or globs on those names such as \"leg_*\" or \"*\"."
+                        },
+                        "faces": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "north",
+                              "east",
+                              "south",
+                              "west",
+                              "up",
+                              "down"
+                            ]
+                          },
+                          "minItems": 1,
+                          "description": "Only these cube faces; defaults to all six.",
+                          "markdownDescription": "Only these cube faces; defaults to all six."
+                        },
+                        "palette": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "A recipe palette (oak_planks, forged_iron, ...), an alias (oak, iron, brass, gold, stone, moss, ...), a custom palette name, or a #hex base color.",
+                          "markdownDescription": "A recipe palette (oak_planks, forged_iron, ...), an alias (oak, iron, brass, gold, stone, moss, ...), a custom palette name, or a #hex base color."
+                        },
+                        "direction": {
+                          "type": "string",
+                          "enum": [
+                            "top_down",
+                            "bottom_up",
+                            "left_right",
+                            "radial",
+                            "world_y"
+                          ],
+                          "default": "top_down",
+                          "description": "top_down runs light to dark down each face; radial runs light center to dark rim; world_y spans the targets' world height.",
+                          "markdownDescription": "top_down runs light to dark down each face; radial runs light center to dark rim; world_y spans the targets' world height."
+                        },
+                        "dither": {
+                          "type": "string",
+                          "enum": [
+                            "bayer4",
+                            "none"
+                          ],
+                          "default": "bayer4",
+                          "description": "bayer4 blends ramp steps with a 4×4 ordered dither.",
+                          "markdownDescription": "bayer4 blends ramp steps with a 4×4 ordered dither."
+                        }
+                      },
+                      "required": [
+                        "op",
+                        "targets",
+                        "palette"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "op": {
+                          "type": "string",
+                          "const": "pattern"
+                        },
+                        "targets": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 1,
+                          "description": "Elements by exact name or UUID, groups by name or UUID (every face below them), or globs on those names such as \"leg_*\" or \"*\".",
+                          "markdownDescription": "Elements by exact name or UUID, groups by name or UUID (every face below them), or globs on those names such as \"leg_*\" or \"*\"."
+                        },
+                        "faces": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "north",
+                              "east",
+                              "south",
+                              "west",
+                              "up",
+                              "down"
+                            ]
+                          },
+                          "minItems": 1,
+                          "description": "Only these cube faces; defaults to all six.",
+                          "markdownDescription": "Only these cube faces; defaults to all six."
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "planks",
+                            "bricks",
+                            "stripes",
+                            "checker",
+                            "rivets",
+                            "cracks",
+                            "scales",
+                            "trim_border",
+                            "panel_bevel",
+                            "moss_clusters"
+                          ],
+                          "description": "Surface kinds (planks, bricks, stripes, checker, scales, trim_border, panel_bevel) cover the face; with palette they start from its base tone, without it they shade the pixels already there. Overlay kinds (rivets, cracks, moss_clusters) only touch their motif pixels.",
+                          "markdownDescription": "Surface kinds (planks, bricks, stripes, checker, scales, trim_border, panel_bevel) cover the face; with palette they start from its base tone, without it they shade the pixels already there. Overlay kinds (rivets, cracks, moss_clusters) only touch their motif pixels."
+                        },
+                        "palette": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "A recipe palette (oak_planks, forged_iron, ...), an alias (oak, iron, brass, gold, stone, moss, ...), a custom palette name, or a #hex base color.",
+                          "markdownDescription": "A recipe palette (oak_planks, forged_iron, ...), an alias (oak, iron, brass, gold, stone, moss, ...), a custom palette name, or a #hex base color."
+                        },
+                        "scale": {
+                          "type": "number",
+                          "exclusiveMinimum": 0,
+                          "maximum": 8,
+                          "description": "Motif size multiplier (default 1).",
+                          "markdownDescription": "Motif size multiplier (default 1)."
+                        },
+                        "seed": {
+                          "type": "integer",
+                          "description": "Varies the motif layout; the same seed always paints the same pixels.",
+                          "markdownDescription": "Varies the motif layout; the same seed always paints the same pixels."
+                        },
+                        "strength": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 3,
+                          "description": "Multiplies the motif's ramp steps (default 1).",
+                          "markdownDescription": "Multiplies the motif's ramp steps (default 1)."
+                        }
+                      },
+                      "required": [
+                        "op",
+                        "targets",
+                        "kind"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "op": {
+                          "type": "string",
+                          "const": "edge"
+                        },
+                        "targets": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 1,
+                          "description": "Elements by exact name or UUID, groups by name or UUID (every face below them), or globs on those names such as \"leg_*\" or \"*\".",
+                          "markdownDescription": "Elements by exact name or UUID, groups by name or UUID (every face below them), or globs on those names such as \"leg_*\" or \"*\"."
+                        },
+                        "faces": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "north",
+                              "east",
+                              "south",
+                              "west",
+                              "up",
+                              "down"
+                            ]
+                          },
+                          "minItems": 1,
+                          "description": "Only these cube faces; defaults to all six.",
+                          "markdownDescription": "Only these cube faces; defaults to all six."
+                        },
+                        "highlight": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 4,
+                          "default": 1,
+                          "description": "Ramp steps added on the top and left edges.",
+                          "markdownDescription": "Ramp steps added on the top and left edges."
+                        },
+                        "shadow": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 4,
+                          "default": 1,
+                          "description": "Ramp steps removed on the bottom and right edges.",
+                          "markdownDescription": "Ramp steps removed on the bottom and right edges."
+                        },
+                        "sides": {
+                          "type": "string",
+                          "enum": [
+                            "top_left",
+                            "all"
+                          ],
+                          "default": "all",
+                          "description": "top_left only lights the top and left edges.",
+                          "markdownDescription": "top_left only lights the top and left edges."
+                        },
+                        "width": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 4,
+                          "default": 1
+                        },
+                        "palette": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Paints the edges in this palette instead of shading the face's own.",
+                          "markdownDescription": "Paints the edges in this palette instead of shading the face's own."
+                        }
+                      },
+                      "required": [
+                        "op",
+                        "targets"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "op": {
+                          "type": "string",
+                          "const": "pixels"
+                        },
+                        "target": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Element name, UUID or glob.",
+                          "markdownDescription": "Element name, UUID or glob."
+                        },
+                        "face": {
+                          "type": "string",
+                          "enum": [
+                            "north",
+                            "east",
+                            "south",
+                            "west",
+                            "up",
+                            "down"
+                          ]
+                        },
+                        "at": {
+                          "type": "array",
+                          "items": {
+                            "type": "integer"
+                          },
+                          "minItems": 2,
+                          "maxItems": 2,
+                          "description": "[x, y] offset in face pixels, as the face is seen upright on the model.",
+                          "markdownDescription": "[x, y] offset in face pixels, as the face is seen upright on the model."
+                        },
+                        "align": {
+                          "type": "string",
+                          "enum": [
+                            "top_left",
+                            "center"
+                          ],
+                          "default": "top_left"
+                        },
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "maxItems": 128,
+                          "description": "One string per pixel row; each character is a legend key. \".\" and \" \" skip unless the legend defines them.",
+                          "markdownDescription": "One string per pixel row; each character is a legend key. \".\" and \" \" skip unless the legend defines them."
+                        },
+                        "legend": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "minLength": 1,
+                            "maxLength": 1
+                          },
+                          "description": "Character to color token; null skips the pixel.",
+                          "markdownDescription": "Character to color token; null skips the pixel."
+                        }
+                      },
+                      "required": [
+                        "op",
+                        "target",
+                        "face",
+                        "rows",
+                        "legend"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "op": {
+                          "type": "string",
+                          "const": "ao"
+                        },
+                        "targets": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 1,
+                          "description": "Defaults to every face of the texture.",
+                          "markdownDescription": "Defaults to every face of the texture."
+                        },
+                        "faces": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "north",
+                              "east",
+                              "south",
+                              "west",
+                              "up",
+                              "down"
+                            ]
+                          },
+                          "minItems": 1,
+                          "description": "Only these cube faces; defaults to all six.",
+                          "markdownDescription": "Only these cube faces; defaults to all six."
+                        },
+                        "strength": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1,
+                          "default": 0.65
+                        },
+                        "radius": {
+                          "type": "number",
+                          "exclusiveMinimum": 0,
+                          "maximum": 64,
+                          "default": 6,
+                          "description": "Ray length in model units.",
+                          "markdownDescription": "Ray length in model units."
+                        },
+                        "samples": {
+                          "type": "integer",
+                          "minimum": 4,
+                          "maximum": 64,
+                          "default": 16,
+                          "description": "Rays per texel.",
+                          "markdownDescription": "Rays per texel."
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "palette_step",
+                            "multiply"
+                          ],
+                          "default": "palette_step",
+                          "description": "palette_step moves pixels along their palette ramp (crisp pixel-art bands); multiply scales their color.",
+                          "markdownDescription": "palette_step moves pixels along their palette ramp (crisp pixel-art bands); multiply scales their color."
+                        },
+                        "contact_boost": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1,
+                          "default": 0.3,
+                          "description": "Extra darkening where another element nearly touches the surface.",
+                          "markdownDescription": "Extra darkening where another element nearly touches the surface."
+                        }
+                      },
+                      "required": [
+                        "op"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "op": {
+                          "type": "string",
+                          "const": "light"
+                        },
+                        "targets": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 1,
+                          "description": "Defaults to every face of the texture.",
+                          "markdownDescription": "Defaults to every face of the texture."
+                        },
+                        "faces": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "north",
+                              "east",
+                              "south",
+                              "west",
+                              "up",
+                              "down"
+                            ]
+                          },
+                          "minItems": 1,
+                          "description": "Only these cube faces; defaults to all six.",
+                          "markdownDescription": "Only these cube faces; defaults to all six."
+                        },
+                        "direction": {
+                          "type": "array",
+                          "items": {
+                            "type": "number"
+                          },
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "default": [
+                            -0.5,
+                            1,
+                            -0.35
+                          ],
+                          "description": "Direction toward the light, in world space.",
+                          "markdownDescription": "Direction toward the light, in world space."
+                        },
+                        "strength": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1,
+                          "default": 0.5
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "palette_step",
+                            "multiply"
+                          ],
+                          "default": "palette_step",
+                          "description": "palette_step moves pixels along their palette ramp (crisp pixel-art bands); multiply scales their color.",
+                          "markdownDescription": "palette_step moves pixels along their palette ramp (crisp pixel-art bands); multiply scales their color."
+                        }
+                      },
+                      "required": [
+                        "op"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "op": {
+                          "type": "string",
+                          "const": "quantize"
+                        },
+                        "targets": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 1,
+                          "description": "Defaults to every face of the texture.",
+                          "markdownDescription": "Defaults to every face of the texture."
+                        },
+                        "faces": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "north",
+                              "east",
+                              "south",
+                              "west",
+                              "up",
+                              "down"
+                            ]
+                          },
+                          "minItems": 1,
+                          "description": "Only these cube faces; defaults to all six.",
+                          "markdownDescription": "Only these cube faces; defaults to all six."
+                        },
+                        "max_colors": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 256,
+                          "default": 16
+                        }
+                      },
+                      "required": [
+                        "op"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "minItems": 1,
+                "maxItems": 200,
+                "description": "Composable pixel-art & 3D shading layers applied in order (material, fill, gradient, pattern, edge, pixels, ao, light, quantize).",
+                "markdownDescription": "Composable pixel-art & 3D shading layers applied in order (material, fill, gradient, pattern, edge, pixels, ao, light, quantize)."
+              },
+              "texture": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Target texture UUID, ID or name. Creates a new texture if the project has none.",
+                "markdownDescription": "Target texture UUID, ID or name. Creates a new texture if the project has none."
+              },
+              "texture_name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Name for a newly created texture (defaults to the project name).",
+                "markdownDescription": "Name for a newly created texture (defaults to the project name)."
+              },
+              "auto_layout_uv": {
+                "type": "boolean",
+                "description": "Run UV atlas packing before painting. Defaults to true when creating a new texture.",
+                "markdownDescription": "Run UV atlas packing before painting. Defaults to true when creating a new texture."
+              },
+              "layout": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "auto",
+                      "box",
+                      "per_face"
+                    ],
+                    "default": "auto",
+                    "description": "auto preserves each cube's box_uv setting; box or per_face converts every cube.",
+                    "markdownDescription": "auto preserves each cube's box_uv setting; box or per_face converts every cube."
+                  },
+                  "texel_density": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 64,
+                    "description": "Pixels per model unit. Defaults to the texture's current density or 1.",
+                    "markdownDescription": "Pixels per model unit. Defaults to the texture's current density or 1."
+                  },
+                  "padding": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 16,
+                    "description": "Pixel gutter between islands (0 for box UV only, 1 for per-face).",
+                    "markdownDescription": "Pixel gutter between islands (0 for box UV only, 1 for per-face)."
+                  },
+                  "allow_rotate": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Allow per-face islands to rotate 90 degrees for tighter packing.",
+                    "markdownDescription": "Allow per-face islands to rotate 90 degrees for tighter packing."
+                  },
+                  "share": {
+                    "type": "object",
+                    "properties": {
+                      "identical": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Same-size cubes share one UV island.",
+                        "markdownDescription": "Same-size cubes share one UV island."
+                      },
+                      "mirrored": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Same-size _l/_r pairs share a mirrored island.",
+                        "markdownDescription": "Same-size _l/_r pairs share a mirrored island."
+                      }
+                    },
+                    "additionalProperties": false,
+                    "default": {}
+                  },
+                  "resize": {
+                    "type": "string",
+                    "enum": [
+                      "grow_pow2",
+                      "fixed"
+                    ],
+                    "default": "grow_pow2",
+                    "description": "grow_pow2 picks the smallest power-of-two atlas; fixed keeps current dimensions.",
+                    "markdownDescription": "grow_pow2 picks the smallest power-of-two atlas; fixed keeps current dimensions."
+                  },
+                  "max_size": {
+                    "type": "integer",
+                    "minimum": 16,
+                    "maximum": 8192,
+                    "default": 512,
+                    "description": "Maximum atlas dimension in pixels.",
+                    "markdownDescription": "Maximum atlas dimension in pixels."
+                  },
+                  "remap_pixels": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Preserve and transfer painted pixels from old UV rects into the newly packed layout.",
+                    "markdownDescription": "Preserve and transfer painted pixels from old UV rects into the newly packed layout."
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Options for UV packing when auto_layout_uv runs.",
+                "markdownDescription": "Options for UV packing when auto_layout_uv runs."
+              },
+              "base": {
+                "type": "string",
+                "enum": [
+                  "keep",
+                  "clear"
+                ],
+                "default": "keep",
+                "description": "keep paints on top of existing pixels; clear starts transparent.",
+                "markdownDescription": "keep paints on top of existing pixels; clear starts transparent."
+              },
+              "palettes": {
+                "type": "object",
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+                        "errorMessage": {
+                          "pattern": "Expected #rgb, #rgba, #rrggbb or #rrggbbaa."
+                        }
+                      },
+                      "minItems": 2,
+                      "maxItems": 16,
+                      "description": "Colors from darkest to lightest.",
+                      "markdownDescription": "Colors from darkest to lightest."
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "base": {
+                          "type": "string",
+                          "pattern": "^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+                          "errorMessage": {
+                            "pattern": "Expected #rgb, #rgba, #rrggbb or #rrggbbaa."
+                          }
+                        },
+                        "steps": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 16,
+                          "default": 6
+                        },
+                        "hue_shift": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 45
+                        },
+                        "sat_shift": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "dark_lum": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "light_lum": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "metalness": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "roughness": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "emissive": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      },
+                      "required": [
+                        "base"
+                      ],
+                      "additionalProperties": false,
+                      "description": "A hue-shifted ramp around base; base sits at step floor(steps / 2).",
+                      "markdownDescription": "A hue-shifted ramp around base; base sits at step floor(steps / 2)."
+                    }
+                  ]
+                },
+                "propertyNames": {
+                  "minLength": 1
+                },
+                "description": "Custom named palettes or OKLab hue-shifted ramps.",
+                "markdownDescription": "Custom named palettes or OKLab hue-shifted ramps."
+              },
+              "seed": {
+                "type": "integer",
+                "default": 1,
+                "description": "Deterministic seed for material motifs and patterns.",
+                "markdownDescription": "Deterministic seed for material motifs and patterns."
+              },
+              "generate_pbr": {
+                "type": "boolean",
+                "default": false,
+                "description": "Also synthesize matching Sobel normal and MER maps in a PBR material group.",
+                "markdownDescription": "Also synthesize matching Sobel normal and MER maps in a PBR material group."
+              },
+              "normal_strength": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 10,
+                "default": 2,
+                "description": "Relief strength of generated normal map.",
+                "markdownDescription": "Relief strength of generated normal map."
+              }
+            },
+            "required": [
+              "layers"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
       "name": "trigger_action",
       "title": "Trigger Action",
       "description": "Triggers an available Blockbench Action and respects its condition. The native action owns Undo; only a newly opened dialog may be auto-confirmed.",
@@ -9262,6 +10152,109 @@
             "required": [
               "id"
             ],
+            "additionalProperties": false
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "pack_uv_atlas",
+      "title": "Pack UV Atlas",
+      "description": "Packs cube and mesh UVs into a clean, non-overlapping power-of-two atlas (Box UV or Per-Face MaxRects) with uniform texel density, optional identical/mirrored island sharing, and automatic pixel remapping — in one reversible Undo step.",
+      "status": "stable",
+      "category": "UV Mapping",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "parameters": {
+        "$ref": "#/definitions/pack_uv_atlas",
+        "definitions": {
+          "pack_uv_atlas": {
+            "type": "object",
+            "properties": {
+              "texture": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Texture UUID, ID or name to pack. Defaults to the dominant texture.",
+                "markdownDescription": "Texture UUID, ID or name to pack. Defaults to the dominant texture."
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "box",
+                  "per_face"
+                ],
+                "default": "auto",
+                "description": "auto preserves each cube's box_uv setting; box or per_face converts every cube.",
+                "markdownDescription": "auto preserves each cube's box_uv setting; box or per_face converts every cube."
+              },
+              "texel_density": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64,
+                "description": "Pixels per model unit. Defaults to the texture's current density or 1.",
+                "markdownDescription": "Pixels per model unit. Defaults to the texture's current density or 1."
+              },
+              "padding": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 16,
+                "description": "Pixel gutter between islands (0 for box UV only, 1 for per-face).",
+                "markdownDescription": "Pixel gutter between islands (0 for box UV only, 1 for per-face)."
+              },
+              "allow_rotate": {
+                "type": "boolean",
+                "default": false,
+                "description": "Allow per-face islands to rotate 90 degrees for tighter packing.",
+                "markdownDescription": "Allow per-face islands to rotate 90 degrees for tighter packing."
+              },
+              "share": {
+                "type": "object",
+                "properties": {
+                  "identical": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Same-size cubes share one UV island.",
+                    "markdownDescription": "Same-size cubes share one UV island."
+                  },
+                  "mirrored": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Same-size _l/_r pairs share a mirrored island.",
+                    "markdownDescription": "Same-size _l/_r pairs share a mirrored island."
+                  }
+                },
+                "additionalProperties": false,
+                "default": {}
+              },
+              "resize": {
+                "type": "string",
+                "enum": [
+                  "grow_pow2",
+                  "fixed"
+                ],
+                "default": "grow_pow2",
+                "description": "grow_pow2 picks the smallest power-of-two atlas; fixed keeps current dimensions.",
+                "markdownDescription": "grow_pow2 picks the smallest power-of-two atlas; fixed keeps current dimensions."
+              },
+              "max_size": {
+                "type": "integer",
+                "minimum": 16,
+                "maximum": 8192,
+                "default": 512,
+                "description": "Maximum atlas dimension in pixels.",
+                "markdownDescription": "Maximum atlas dimension in pixels."
+              },
+              "remap_pixels": {
+                "type": "boolean",
+                "default": true,
+                "description": "Preserve and transfer painted pixels from old UV rects into the newly packed layout.",
+                "markdownDescription": "Preserve and transfer painted pixels from old UV rects into the newly packed layout."
+              }
+            },
             "additionalProperties": false
           }
         },

@@ -68,32 +68,13 @@ const createTool = defineTool({
 });
 
 const OPERATIONS_HELP = [
-  "Applies edit operations to a .bbmodel file in order, as one atomic write. If any operation fails, nothing is written and the error names the failing operation.",
-  "Operations (field op):",
-  "add_group {name, origin, rotation, parent};",
-  "add_cube {name, from, to, origin?, rotation?, inflate?, parent?, box_uv?, uv_offset?, mirror_uv?, texture?, faces?} (box-UV faces are laid out automatically);",
-  "update_node {target, name?, origin?, rotation?, from?, to?, inflate?, uv_offset?, mirror_uv?, faces?, parent?} (parent moves the node; box UV is recomputed);",
-  "remove_node {target} (groups are removed with their contents and animators);",
-  "add_texture {name, source: PNG data URL, width, height, material?, channel?, wrap_mode?, render_mode?} (bbmodel_add_texture reads a PNG file for you);",
-  "add_material {name, color_value?, mer_value?, subsurface_value?} (a PBR material; its textures fill the color, normal or height, and mer channels);",
-  "update_material {target, name?, color_value?, mer_value?, subsurface_value?};",
-  "update_texture {target, name?, source?, width?, height?, material?, channel?, wrap_mode?, render_mode?} (material null removes it from its material);",
-  "assign_texture {targets, texture, faces?, mesh_faces?} (cubes and meshes);",
-  "add_animation {name, length, loop, snapping};",
-  "remove_animation {animation};",
-  "set_keyframe {animation, bone, channel, time, value, interpolation} (replaces a key at the same channel and time);",
-  "remove_keyframe {animation, bone, channel, time};",
-  "set_model_properties {name?, model_identifier?, resolution?};",
-  "add_locator {name, parent?, position, rotation?, ignore_inherited_scale?} (a named point particle effects spawn at; position is absolute model units);",
-  "set_particle_keyframe {animation, time, effect, file?, locator?, pre_effect_script?, bind_to_actor?} (file is the particle JSON path relative to the .bbmodel, from bbmodel_particle_effect; replaces the same effect at the same time);",
-  "remove_particle_keyframe {animation, time, effect?};",
-  "add_mesh {name, vertices (key map or [x,y,z] list, relative to origin), faces [{vertices (3-4 keys or indices), uv?, texture?}], origin?, rotation?, parent?, texture?} (faces without uv get Blockbench's Auto UV);",
-  "add_mesh_primitive {shape: cuboid|beveled_cuboid|pyramid|plane|circle|cylinder|tube|cone|sphere|icosphere|octahedron|dodecahedron|torus, diameter?, height?, sides?, align_edges?, detail?, minor_diameter?, minor_sides?, edge_size?, name?, origin?, rotation?, parent?, texture?} (Blockbench's Add Mesh dialog, same geometry and UVs);",
-  "edit_mesh {target, actions: [set_vertices {vertices} | move_vertices {keys?, offset} | delete_vertices {keys} | transform {keys?, translate?, rotate?, scale?, pivot?} | add_faces {faces} | delete_faces {faces} | flip_faces {faces?} | merge_vertices {distance?, keys?, in_center?} | extrude_faces {faces, distance, direction?, even_extend?} | subdivide {faces?, cuts?} | loop_cut {face, direction?, cuts?, offset?, spacing?}]} (applied in order);",
-  "map_mesh_uv {target, faces?, mode: auto|project_x|project_y|project_z|explicit, uv?, scale?, texture?}.",
-  "Meshes are only allowed in the free (Generic) format.",
-  "Nodes, textures and animations are addressed by UUID or exact name. Coordinates are absolute model units; rotations are degrees applied Z·Y·X about the origin.",
-  "Format rules: a batch is refused when the nodes it adds or changes break the model format's limits, the way Blockbench would (meshes only in the free format; java_block cubes within -16..32 with rotations the model's java_block_version allows; no group rotation in java_block; box UV and integer sizes where forced). Softer problems come back as format_warnings.",
+  "Applies operations in order as one atomic write. Errors report their position; format violations reject the batch.",
+  "Outliner: add_group, add_cube (from+to or center+size), update_node, remove_node, add_locator.",
+  "Craft & symmetry: mirror, duplicate (linear/radial array), attach (flush/seated contact), auto_pivot, add_stack, add_profile (lathe), add_sweep (tube/rigged chain), layout_uv.",
+  "Materials & textures: add_material, update_material, add_texture, update_texture, assign_texture.",
+  "Animation: add_animation, remove_animation, set_keyframe, set_keyframes (batch + easing), remove_keyframe, mirror_animation, cycle_wave, follow_through, close_loop, set_particle_keyframe, remove_particle_keyframe.",
+  "Meshes (free format): add_mesh, add_mesh_primitive, edit_mesh, map_mesh_uv.",
+  "Project: set_model_properties. Nodes accept UUIDs or exact names; rotations are degrees (Euler ZYX).",
 ].join(" ");
 
 const editTool = defineTool({
@@ -110,8 +91,8 @@ const editTool = defineTool({
   destructive: true,
   async execute({ file, expected_revision, operations }, context) {
     const written = await context.store.update(file, expected_revision, ({ doc }) => {
-      const { doc: edited, results } = applyOperations(doc, operations);
-      const warnings = enforceFormat(doc, edited);
+      const { doc: edited, results, touchedUuids } = applyOperations(doc, operations);
+      const warnings = enforceFormat(doc, edited, touchedUuids);
       const stamped = stamp(edited, context);
       return { doc: stamped, result: { results, doc: stamped, warnings } };
     });

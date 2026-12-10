@@ -6,6 +6,7 @@ import { tools, prompts } from "@/lib/factories";
 // Import tool registration functions
 import { registerCameraTools } from "@/server/tools/camera";
 import { registerCapabilityTools } from "@/server/tools/capabilities";
+import { registerCraftTools } from "@/server/tools/craft";
 import { registerAnimationTools } from "@/server/tools/animation";
 import { registerCubesTools } from "@/server/tools/cubes";
 import { registerCubeUvTools } from "@/server/tools/cube-uv";
@@ -43,6 +44,7 @@ const registrationFunctions = [
   registerArmatureTools,
   registerCameraTools,
   registerCapabilityTools,
+  registerCraftTools,
   registerCubesTools,
   registerCubeUvTools,
   registerDisplayTools,

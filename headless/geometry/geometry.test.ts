@@ -7,7 +7,7 @@ import { indexModel } from "../document/tree";
 import { boxUvSize, computeBoxUv } from "./box-uv";
 import { elementBoxes } from "./bounds";
 import { eulerZYX, mulVec } from "./math";
-import { emptySamplingNotes, sampleChannel, samplePose } from "./pose";
+import { compileAnimation, emptySamplingNotes, evaluateCubicBezier, sampleChannel, sampleCompiledPose, samplePose } from "./pose";
 
 const DEG = Math.PI / 180;
 
@@ -105,15 +105,84 @@ describe("pose sampling", () => {
     expect(sampleChannel(keys, "rotation", 0.5)?.[0]).toBeGreaterThan(5);
   });
 
-  test("Molang expressions make a channel unsampleable and are reported", () => {
+  test("cubic bezier matches analytical curve, supports overshoot, and clamps handles", () => {
+    // Symmetric S-curve with x1 = 0.25, x2 = 0.75, y0 = 0, y1 = 0, y2 = 10, y3 = 10:
+    // At alpha = 0.5, by symmetry u = 0.5 and B_y(0.5) = 5.
+    // At alpha = 0.25, B_x(u) = 0.25 -> u < 0.35, curve is strictly below linear 2.5 (ease-in).
+    const keys: IKeyframe[] = [
+      {
+        ...key(0, 0, "bezier"),
+        bezier_right_time: [0.4, 0, 0],
+        bezier_right_value: [0, 0, 0],
+      },
+      {
+        ...key(1, 10, "bezier"),
+        bezier_left_time: [-0.4, 0, 0],
+        bezier_left_value: [0, 0, 0],
+      },
+    ];
+    expect(sampleChannel(keys, "rotation", 0)?.[0]).toBeCloseTo(0, 9);
+    expect(sampleChannel(keys, "rotation", 0.5)?.[0]).toBeCloseTo(5, 8);
+    expect(sampleChannel(keys, "rotation", 0.25)?.[0]).toBeLessThan(2.5);
+    expect(sampleChannel(keys, "rotation", 0.75)?.[0]).toBeGreaterThan(7.5);
+    expect(sampleChannel(keys, "rotation", 1)?.[0]).toBeCloseTo(10, 9);
+
+    // Overshoot handle: y1 = +20 pushes curve above 10 mid-segment.
+    const overshoot = evaluateCubicBezier(0, 10, 1, 0.5, 0.3, 20, -0.3, 0);
+    expect(overshoot).toBeGreaterThan(10);
+
+    // Extreme handles outside segment dt are clamped cleanly (x1=1, x2=0 -> inflection at u=0.5).
+    const clamped = evaluateCubicBezier(0, 10, 1, 0.5, 5, 0, -5, 0);
+    expect(clamped).toBeCloseTo(5, 7);
+  });
+
+  test("evaluates valid Molang keyframes and reports only failing expressions", () => {
     const doc = creatureModel(true);
     const animation = doc.animations?.[0];
     if (!animation) throw new Error("fixture has no animation");
     const [boneId, animator] = Object.entries(animation.animators)[0] ?? [];
     if (!boneId || !animator) throw new Error("fixture has no animator");
-    const withMolang = { ...animation, animators: { ...animation.animators, [boneId]: { ...animator, keyframes: [{ ...key(0, 0), data_points: [{ x: "math.sin(q.anim_time)", y: "0", z: "0" }] }] } } };
-    const notes = emptySamplingNotes();
-    samplePose(withMolang, 0.5, notes);
-    expect(notes.skippedChannels).toHaveLength(1);
+
+    const withValidMolang = {
+      ...animation,
+      animators: {
+        ...animation.animators,
+        [boneId]: {
+          ...animator,
+          keyframes: [{ ...key(0, 0), data_points: [{ x: "math.sin(q.anim_time * 360) * 20", y: "0", z: "0" }] }],
+        },
+      },
+    };
+    const okNotes = emptySamplingNotes();
+    expect(samplePose(withValidMolang, 0.25, okNotes).get(boneId)?.rotation[0]).toBeCloseTo(20, 8);
+    expect(samplePose(withValidMolang, 0.5, okNotes).get(boneId)?.rotation[0]).toBeCloseTo(0, 8);
+    expect(samplePose(withValidMolang, 0.75, okNotes).get(boneId)?.rotation[0]).toBeCloseTo(-20, 8);
+    expect(okNotes.skippedChannels).toEqual([]);
+    expect(okNotes.approximatedBezier).toEqual([]);
+
+    const withBrokenMolang = {
+      ...animation,
+      animators: {
+        ...animation.animators,
+        [boneId]: {
+          ...animator,
+          keyframes: [{ ...key(0, 0), data_points: [{ x: "math.not_a_real_function(q.anim_time)", y: "0", z: "0" }] }],
+        },
+      },
+    };
+    const badNotes = emptySamplingNotes();
+    samplePose(withBrokenMolang, 0.5, badNotes);
+    expect(badNotes.skippedChannels).toHaveLength(1);
+  });
+
+  test("compileAnimation + sampleCompiledPose matches samplePose", () => {
+    const doc = creatureModel(true);
+    const animation = doc.animations?.[0]!;
+    const compiled = compileAnimation(animation);
+    for (const t of [0, 0.125, 0.25, 0.5, 0.75, 1]) {
+      const a = samplePose(animation, t);
+      const b = sampleCompiledPose(compiled, t);
+      expect([...b.entries()]).toEqual([...a.entries()]);
+    }
   });
 });

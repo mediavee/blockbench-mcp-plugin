@@ -4,6 +4,7 @@ import type { IToolSpec, IPromptSpec, IResourceSpec } from "@/lib/factories";
 // Tool docs imports — each file exports schemas at module level with zero Blockbench deps
 import { cameraToolDocs } from "@/server/tools/camera";
 import { capabilityToolDocs } from "@/server/tools/capabilities";
+import { craftToolDocs } from "@/server/tools/craft";
 import { cubeToolDocs } from "@/server/tools/cubes";
 import { cubeUvToolDocs } from "@/server/tools/cube-uv";
 import { displayToolDocs } from "@/server/tools/display";
@@ -50,9 +51,9 @@ export const toolManifest: ICategoryGroup[] = [
   { category: "Particles", tools: particleToolDocs },
   { category: "Performance", tools: performanceToolDocs },
   { category: "Project", tools: projectToolDocs },
-  { category: "Textures", tools: textureToolDocs },
+  { category: "Textures", tools: [...textureToolDocs, craftToolDocs[1]!] },
   { category: "UI Interaction", tools: [...uiToolDocs, ...modeToolDocs] },
-  { category: "UV Mapping", tools: [...uvToolDocs, ...cubeUvToolDocs] },
+  { category: "UV Mapping", tools: [...uvToolDocs, ...cubeUvToolDocs, craftToolDocs[0]!] },
   { category: "GeckoLib Integration", tools: geckolibToolDocs },
   { category: "Hytale Integration", tools: hytaleToolDocs },
 ];

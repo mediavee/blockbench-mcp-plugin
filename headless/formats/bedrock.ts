@@ -190,7 +190,8 @@ export function compileBedrockGeometry(doc: IBBModel, options: IBedrockCompileOp
     const exportable = group.export !== false || node.children.some(hasExported);
     // Blockbench's export_empty_groups check looks at direct children only.
     const hasExportedChild = node.children.some(exportedFlag);
-    if (exportable && (exportEmpty || hasExportedChild)) {
+    const emitted = exportable && (exportEmpty || hasExportedChild);
+    if (emitted) {
       const boneMirror = group.mirror_uv === true && doc.meta.box_uv;
       const rotated = group.rotation.some((value) => value !== 0);
       const cubes = cubesIn(node.children, boneMirror);
@@ -209,7 +210,7 @@ export function compileBedrockGeometry(doc: IBBModel, options: IBedrockCompileOp
         ...(Object.keys(locators).length ? { locators } : {}),
       });
     }
-    node.children.forEach((child) => visit(child, group.name));
+    node.children.forEach((child) => visit(child, emitted ? group.name : parentName));
   };
   doc.outliner.forEach((node) => visit(node, undefined));
 

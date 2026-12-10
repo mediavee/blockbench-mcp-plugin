@@ -11,14 +11,14 @@
     <nav class="sidebar">
       <div class="sidebar-brand">
         <h1>Blockbench MCP</h1>
-        <p>v1.10.0 — API Reference</p>
+        <p>v1.10.1 — API Reference</p>
       </div>
 
       <input id="search" type="text" placeholder="Search tools..." class="search-input" />
 
       <div class="nav-group">
         <p class="nav-heading">Overview</p>
-        <a href="#tools" class="nav-link">Tools <span class="count">(147)</span></a>
+        <a href="#tools" class="nav-link">Tools <span class="count">(149)</span></a>
         <a href="#prompts" class="nav-link">Prompts <span class="count">(6)</span></a>
         <a href="#resources" class="nav-link">Resources <span class="count">(13)</span></a>
       </div>
@@ -41,9 +41,9 @@
         <a href="#cat-particles" class="nav-link">Particles <span class="count">(7)</span></a>
         <a href="#cat-performance" class="nav-link">Performance <span class="count">(1)</span></a>
         <a href="#cat-project" class="nav-link">Project <span class="count">(2)</span></a>
-        <a href="#cat-textures" class="nav-link">Textures <span class="count">(14)</span></a>
+        <a href="#cat-textures" class="nav-link">Textures <span class="count">(15)</span></a>
         <a href="#cat-ui-interaction" class="nav-link">UI Interaction <span class="count">(6)</span></a>
-        <a href="#cat-uv-mapping" class="nav-link">UV Mapping <span class="count">(5)</span></a>
+        <a href="#cat-uv-mapping" class="nav-link">UV Mapping <span class="count">(6)</span></a>
         <a href="#cat-geckolib-integration" class="nav-link">GeckoLib Integration <span class="count">(10)</span></a>
         <a href="#cat-hytale-integration" class="nav-link">Hytale Integration <span class="count">(12)</span></a>
       </div>
@@ -52,9 +52,9 @@
     <main class="main">
       <header class="page-header">
         <h1>Blockbench MCP Plugin</h1>
-        <p class="subtitle">API Reference — v1.10.0</p>
+        <p class="subtitle">API Reference — v1.10.1</p>
         <nav class="stats">
-          <a href="#tools"><strong>147</strong> tools (44 stable, 103 experimental)</a>
+          <a href="#tools"><strong>149</strong> tools (46 stable, 103 experimental)</a>
           <a href="#prompts"><strong>6</strong> prompts</a>
           <a href="#resources"><strong>13</strong> resources</a>
         </nav>
@@ -4957,6 +4957,80 @@
     </table>
       </div>
     </div>
+<div id="tool-paint_model_procedural" class="card tool-card">
+      <div class="card-header">
+        <h3 class="card-name">paint_model_procedural</h3>
+        <div class="card-badges">
+          <span class="badge badge-stable">stable</span>
+          <span class="badge badge-destructive">destructive</span>
+        </div>
+      </div>
+      <p class="card-title">Paint Model Procedural</p>
+      <p class="card-desc">Paints studio-grade procedural pixel art with OKLab hue-shifted palettes, 21 built-in material recipes, coherent motifs, 1px bevel highlights, ASCII pixel glyphs, and real 3D ray-traced ambient occlusion baking — addressed semantically by element/group/glob instead of manual atlas pixels, in one reversible Undo step.</p>
+      <div class="overflow-x">
+        <table class="param-table">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Required</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody><tr>
+      <td class="col-name">layers</td>
+      <td class="col-type">object | object | object | object | object | object | object | object | object[]</td>
+      <td><span class="param-required">required</span></td>
+      <td class="col-desc">Composable pixel-art &amp; 3D shading layers applied in order (material, fill, gradient, pattern, edge, pixels, ao, light, quantize). <span class="param-meta">[minItems: 1, maxItems: 200]</span></td>
+    </tr><tr>
+      <td class="col-name">texture</td>
+      <td class="col-type">string</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Target texture UUID, ID or name. Creates a new texture if the project has none. <span class="param-meta">[minLength: 1]</span></td>
+    </tr><tr>
+      <td class="col-name">texture_name</td>
+      <td class="col-type">string</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Name for a newly created texture (defaults to the project name). <span class="param-meta">[minLength: 1]</span></td>
+    </tr><tr>
+      <td class="col-name">auto_layout_uv</td>
+      <td class="col-type">boolean</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Run UV atlas packing before painting. Defaults to true when creating a new texture.</td>
+    </tr><tr>
+      <td class="col-name">layout</td>
+      <td class="col-type">object</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Options for UV packing when auto_layout_uv runs.</td>
+    </tr><tr>
+      <td class="col-name">base</td>
+      <td class="col-type">&quot;keep&quot; | &quot;clear&quot;</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">keep paints on top of existing pixels; clear starts transparent. <span class="param-meta">(default: <code>&quot;keep&quot;</code>)</span></td>
+    </tr><tr>
+      <td class="col-name">palettes</td>
+      <td class="col-type">Record&lt;string, string[] | object&gt;</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Custom named palettes or OKLab hue-shifted ramps.</td>
+    </tr><tr>
+      <td class="col-name">seed</td>
+      <td class="col-type">integer</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Deterministic seed for material motifs and patterns. <span class="param-meta">(default: <code>1</code>)</span></td>
+    </tr><tr>
+      <td class="col-name">generate_pbr</td>
+      <td class="col-type">boolean</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Also synthesize matching Sobel normal and MER maps in a PBR material group. <span class="param-meta">(default: <code>false</code>)</span></td>
+    </tr><tr>
+      <td class="col-name">normal_strength</td>
+      <td class="col-type">number</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Relief strength of generated normal map. <span class="param-meta">(default: <code>2</code>) [min: 0, max: 10]</span></td>
+    </tr></tbody>
+    </table>
+      </div>
+    </div>
         </section>
 <section id="cat-ui-interaction" class="category-section">
           <h3 class="category-title">UI Interaction</h3>
@@ -5333,6 +5407,75 @@
       <td class="col-type">object</td>
       <td><span class="param-optional">optional</span></td>
       <td class="col-desc">Patch only these faces in per-face UV mode. Other faces are preserved. Explicit rectangles disable automatic UV remapping except in Hytale, where dimension-linked UVs retain native Auto UV. Hytale textures resolve through the project/attachment collection, so only null is accepted as an explicit face texture.</td>
+    </tr></tbody>
+    </table>
+      </div>
+    </div>
+<div id="tool-pack_uv_atlas" class="card tool-card">
+      <div class="card-header">
+        <h3 class="card-name">pack_uv_atlas</h3>
+        <div class="card-badges">
+          <span class="badge badge-stable">stable</span>
+          <span class="badge badge-destructive">destructive</span>
+        </div>
+      </div>
+      <p class="card-title">Pack UV Atlas</p>
+      <p class="card-desc">Packs cube and mesh UVs into a clean, non-overlapping power-of-two atlas (Box UV or Per-Face MaxRects) with uniform texel density, optional identical/mirrored island sharing, and automatic pixel remapping — in one reversible Undo step.</p>
+      <div class="overflow-x">
+        <table class="param-table">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Required</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody><tr>
+      <td class="col-name">texture</td>
+      <td class="col-type">string</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Texture UUID, ID or name to pack. Defaults to the dominant texture. <span class="param-meta">[minLength: 1]</span></td>
+    </tr><tr>
+      <td class="col-name">mode</td>
+      <td class="col-type">&quot;auto&quot; | &quot;box&quot; | &quot;per_face&quot;</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">auto preserves each cube's box_uv setting; box or per_face converts every cube. <span class="param-meta">(default: <code>&quot;auto&quot;</code>)</span></td>
+    </tr><tr>
+      <td class="col-name">texel_density</td>
+      <td class="col-type">integer</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Pixels per model unit. Defaults to the texture's current density or 1. <span class="param-meta">[min: 1, max: 64]</span></td>
+    </tr><tr>
+      <td class="col-name">padding</td>
+      <td class="col-type">integer</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Pixel gutter between islands (0 for box UV only, 1 for per-face). <span class="param-meta">[min: 0, max: 16]</span></td>
+    </tr><tr>
+      <td class="col-name">allow_rotate</td>
+      <td class="col-type">boolean</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Allow per-face islands to rotate 90 degrees for tighter packing. <span class="param-meta">(default: <code>false</code>)</span></td>
+    </tr><tr>
+      <td class="col-name">share</td>
+      <td class="col-type">object</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc"> <span class="param-meta">(default: <code>{}</code>)</span></td>
+    </tr><tr>
+      <td class="col-name">resize</td>
+      <td class="col-type">&quot;grow_pow2&quot; | &quot;fixed&quot;</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">grow_pow2 picks the smallest power-of-two atlas; fixed keeps current dimensions. <span class="param-meta">(default: <code>&quot;grow_pow2&quot;</code>)</span></td>
+    </tr><tr>
+      <td class="col-name">max_size</td>
+      <td class="col-type">integer</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Maximum atlas dimension in pixels. <span class="param-meta">(default: <code>512</code>) [min: 16, max: 8192]</span></td>
+    </tr><tr>
+      <td class="col-name">remap_pixels</td>
+      <td class="col-type">boolean</td>
+      <td><span class="param-optional">optional</span></td>
+      <td class="col-desc">Preserve and transfer painted pixels from old UV rects into the newly packed layout. <span class="param-meta">(default: <code>true</code>)</span></td>
     </tr></tbody>
     </table>
       </div>
@@ -6301,7 +6444,7 @@
       </section>
 
       <footer class="page-footer">
-        Generated 2026-10-15T21:27:49.261Z from Zod schemas
+        Generated 2026-12-10T15:04:47.740Z from Zod schemas
       </footer>
     </main>
   </div>
