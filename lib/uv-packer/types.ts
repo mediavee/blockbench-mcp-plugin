@@ -50,8 +50,12 @@ export interface ILayoutUvInput {
   uvSize: { width: number; height: number };
   /** Box-UV sizes are fractional instead of floored (Blockbench `box_uv_float_size`, modded_entity). */
   floatBoxSize?: boolean;
+  /** Pixel dimensions of the current texture, used to preserve texel density even when `image` is omitted. */
+  pixelSize?: { width: number; height: number };
   /** The current texture image, to carry painted pixels into the new layout. */
   image?: IRgbaBuffer;
+  /** Sibling PBR material maps (normal, MER, height) remapped with the exact same UV layout as `image`. */
+  extraImages?: readonly IRgbaBuffer[];
 }
 
 /** How to lay out. */
@@ -136,4 +140,6 @@ export interface ILayoutUvResult {
   meshes: Record<string, Record<string, Record<string, [number, number]>>>;
   /** The image with painted pixels moved into the new layout, when an image was given and remapping is on. */
   remappedImage?: IRgbaBuffer;
+  /** Sibling PBR maps remapped in the same order as `input.extraImages`. */
+  remappedExtras?: IRgbaBuffer[];
 }

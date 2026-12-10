@@ -268,9 +268,11 @@ describe("layout_uv operation", () => {
           name: "panel",
           from: [0, 0, 0],
           to: [4, 4, 2],
+          box_uv: true,
+          uv_offset: [6, 2],
           faces: {
             north: { uv: [0, 0, 4, 4], texture: 0 },
-            south: { uv: [12, 12, 14, 14], texture: 1 },
+            south: { uv: [0, 0, 4, 4], texture: 1 },
           },
         },
       ]),
@@ -278,6 +280,36 @@ describe("layout_uv operation", () => {
     expect(() => applyLayoutUvOp(mixed, layoutUvOp.parse({ op: "layout_uv", texture: "front.png", mode: "box" }))).toThrow("another texture");
     const [autoDoc] = applyLayoutUvOp(mixed, layoutUvOp.parse({ op: "layout_uv", texture: "front.png", mode: "auto" }));
     const cube = autoDoc.elements.find(isCube);
-    expect(cube?.faces.south?.uv).toEqual([12, 12, 14, 14]);
+    // South face belonged to back.png and was driven by box_uv offset [6, 2]; converting to per-face keeps its computed box UV, not raw [0,0,4,4].
+    expect(cube?.faces.south?.uv).toEqual([14, 4, 18, 8]);
+  });
+
+  test("re-packing UVs on a PBR material remaps sibling normal and MER maps to the new atlas size", async () => {
+    const { doc: painted } = (await import("./paint")).paintModel(
+      applyOperations(
+        emptyModel("free", "pbr_repack", false, { width: 16, height: 16 }),
+        operationSchema.array().parse([
+          { op: "add_cube", name: "a", from: [0, 0, 0], to: [8, 8, 8] },
+          { op: "add_cube", name: "b", from: [8, 0, 0], to: [16, 8, 8] },
+        ]),
+      ).doc,
+      {
+        auto_layout_uv: true,
+        base: "keep",
+        seed: 1,
+        generate_pbr: true,
+        normal_strength: 2,
+        layers: [{ op: "material", targets: ["*"], recipe: "forged_iron" }],
+      },
+    );
+    expect(painted.textures).toHaveLength(3);
+    const [repacked] = applyLayoutUvOp(painted, layoutUvOp.parse({ op: "layout_uv", texture: 0, texel_density: 2, padding: 2 }));
+    const [color, normal, mer] = repacked.textures;
+    expect(normal?.width).toBe(color?.width);
+    expect(normal?.height).toBe(color?.height);
+    expect(normal?.uv_width).toBe(color?.uv_width);
+    expect(mer?.width).toBe(color?.width);
+    expect(mer?.height).toBe(color?.height);
+    expect(mer?.uv_width).toBe(color?.uv_width);
   });
 });

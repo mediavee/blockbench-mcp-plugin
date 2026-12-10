@@ -759,14 +759,27 @@ const uvMapTool = defineTool({
       }
     }
 
-    // 3. Rasterize UV coverage and overlap grid in UV texel space.
-    const totalTexels = uvW * uvH;
+    // 3. Rasterize UV coverage and overlap grid in actual pixel space (avoiding half-UV false positives at 2x+ density).
+    const gridW = Math.min(1024, Math.max(uvW, imgW));
+    const gridH = Math.min(1024, Math.max(uvH, imgH));
+    const toGridX = gridW / uvW;
+    const toGridY = gridH / uvH;
+    const totalTexels = gridW * gridH;
     const ownerGrid = new Int32Array(totalTexels).fill(-1);
     const overlapGrid = new Uint8Array(totalTexels);
     let coveredTexels = 0;
     let overlapTexels = 0;
     const overlapPairs = new Map<string, { a: string; b: string; texels: number }>();
+    const sharedPairs = new Set<string>();
     const outOfBoundsList: { element: string; face: string; uv: [number, number, number, number] }[] = [];
+
+    const sameRect = (a: IUvIsland, b: IUvIsland): boolean =>
+      a.polygon === undefined &&
+      b.polygon === undefined &&
+      Math.abs(a.minU - b.minU) < 1e-3 &&
+      Math.abs(a.minV - b.minV) < 1e-3 &&
+      Math.abs(a.maxU - b.maxU) < 1e-3 &&
+      Math.abs(a.maxV - b.maxV) < 1e-3;
 
     for (let i = 0; i < islands.length; i++) {
       const island = islands[i]!;
@@ -782,33 +795,38 @@ const uvMapTool = defineTool({
           ],
         });
       }
-      const x0 = Math.max(0, Math.floor(island.minU));
-      const y0 = Math.max(0, Math.floor(island.minV));
-      const x1 = Math.min(uvW, Math.ceil(island.maxU));
-      const y1 = Math.min(uvH, Math.ceil(island.maxV));
+      const x0 = Math.max(0, Math.floor(island.minU * toGridX + 1e-5));
+      const y0 = Math.max(0, Math.floor(island.minV * toGridY + 1e-5));
+      const x1 = Math.min(gridW, Math.ceil(island.maxU * toGridX - 1e-5));
+      const y1 = Math.min(gridH, Math.ceil(island.maxV * toGridY - 1e-5));
 
       for (let ty = y0; ty < y1; ty++) {
         for (let tx = x0; tx < x1; tx++) {
-          if (island.polygon !== undefined && !pointInPolygon(tx + 0.5, ty + 0.5, island.polygon)) continue;
-          const idx = ty * uvW + tx;
+          if (island.polygon !== undefined && !pointInPolygon((tx + 0.5) / toGridX, (ty + 0.5) / toGridY, island.polygon)) continue;
+          const idx = ty * gridW + tx;
           const prev = ownerGrid[idx]!;
           if (prev === -1) {
             ownerGrid[idx] = i;
             coveredTexels++;
           } else if (prev !== i) {
+            const lo = Math.min(prev, i);
+            const hi = Math.max(prev, i);
+            const pairKey = `${lo}:${hi}`;
+            const a = islands[lo]!;
+            const b = islands[hi]!;
+            // Exact rect match = intentional mirrored/identical UV sharing, not an accidental overlap.
+            if (sameRect(a, b)) {
+              sharedPairs.add(pairKey);
+              continue;
+            }
             if (overlapGrid[idx] === 0) {
               overlapGrid[idx] = 1;
               overlapTexels++;
             }
-            const lo = Math.min(prev, i);
-            const hi = Math.max(prev, i);
-            const pairKey = `${lo}:${hi}`;
             const entry = overlapPairs.get(pairKey);
             if (entry !== undefined) {
               entry.texels++;
             } else {
-              const a = islands[lo]!;
-              const b = islands[hi]!;
               overlapPairs.set(pairKey, {
                 a: `${a.elementName}.${a.faceName}`,
                 b: `${b.elementName}.${b.faceName}`,
@@ -820,17 +838,19 @@ const uvMapTool = defineTool({
       }
     }
 
-    // 4. Draw magenta overlap highlights first so wireframe edges stay crisp on top.
+    // 4. Draw magenta overlap highlights ONLY for real accidental overlaps so shared mirrored islands remain legible.
     const uvToPxX = mapW / uvW;
     const uvToPxY = mapH / uvH;
+    const gridToPxX = mapW / gridW;
+    const gridToPxY = mapH / gridH;
     if (overlapTexels > 0) {
-      for (let ty = 0; ty < uvH; ty++) {
-        for (let tx = 0; tx < uvW; tx++) {
-          if (overlapGrid[ty * uvW + tx] === 0) continue;
-          const px = mapOffsetX + Math.floor(tx * uvToPxX);
-          const py = headerH + Math.floor(ty * uvToPxY);
-          const pw = Math.max(1, Math.ceil((tx + 1) * uvToPxX) - Math.floor(tx * uvToPxX));
-          const ph = Math.max(1, Math.ceil((ty + 1) * uvToPxY) - Math.floor(ty * uvToPxY));
+      for (let ty = 0; ty < gridH; ty++) {
+        for (let tx = 0; tx < gridW; tx++) {
+          if (overlapGrid[ty * gridW + tx] === 0) continue;
+          const px = mapOffsetX + Math.floor(tx * gridToPxX);
+          const py = headerH + Math.floor(ty * gridToPxY);
+          const pw = Math.max(1, Math.ceil((tx + 1) * gridToPxX) - Math.floor(tx * gridToPxX));
+          const ph = Math.max(1, Math.ceil((ty + 1) * gridToPxY) - Math.floor(ty * gridToPxY));
           fillRect(canvas, px, py, pw, ph, OVERLAP_MAGENTA);
           if (pw >= 4 && ph >= 4) {
             drawLine(canvas, px, py, px + pw - 1, py + ph - 1, OVERLAP_EDGE);
@@ -889,7 +909,7 @@ const uvMapTool = defineTool({
     const outOfBoundsCount = islands.filter((island) => island.outOfBounds).length;
     fillRect(canvas, 0, 0, canvasW, headerH, [20, 24, 34, 255]);
     fillRect(canvas, 0, headerH - 1, canvasW, 1, [48, 56, 74, 255]);
-    const headerText = `UV ${texture?.name ?? "ATLAS"} | ${uvW}X${uvH} | COV ${coveragePct}% | OVLP ${overlapPairs.size} | OOB ${outOfBoundsCount}`;
+    const headerText = `UV ${texture?.name ?? "ATLAS"} | ${imgW}X${imgH} | COV ${coveragePct}% | SHRD ${sharedPairs.size} | OVLP ${overlapPairs.size} | OOB ${outOfBoundsCount}`;
     drawText(canvas, headerText, 6, 7, [226, 232, 240, 255], 1, canvasW - 12);
 
     const outFile = await outputPath(context, snapshot.path, "uv-map", args.output, args.overwrite);
@@ -907,6 +927,7 @@ const uvMapTool = defineTool({
       coverage_percent: coveragePct,
       covered_texels: coveredTexels,
       total_texels: totalTexels,
+      shared_count: sharedPairs.size,
       overlap_count: overlapPairs.size,
       overlap_texels: overlapTexels,
       out_of_bounds_count: outOfBoundsCount,

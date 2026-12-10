@@ -202,16 +202,25 @@ function pickDesktopTexture(ref: string | undefined): Texture | undefined {
       }
     }
   }
+  const colorTextures = all.filter((t) => !t.pbr_channel || t.pbr_channel === "color");
+  const candidates = colorTextures.length > 0 ? colorTextures : all;
   let best: Texture | undefined;
   let bestCount = -1;
-  for (const tex of all) {
+  for (const tex of candidates) {
     const count = counts.get(tex.uuid) ?? 0;
     if (count > bestCount) {
       bestCount = count;
       best = tex;
     }
   }
-  return best ?? all[0];
+  return best ?? candidates[0];
+}
+
+function desktopMaterialSiblings(texture: Texture | undefined): Texture[] {
+  if (!texture?.group || typeof TextureGroup !== "function") return [];
+  const isMaterial = (TextureGroup.all ?? []).some((g) => g.uuid === texture.group && g.is_material);
+  if (!isMaterial) return [];
+  return (Texture.all ?? []).filter((t) => t.uuid !== texture.uuid && t.group === texture.group);
 }
 
 function faceMatchesTexture(face: { texture?: unknown; getTexture?: () => unknown }, target: Texture | undefined): boolean {
@@ -287,6 +296,7 @@ function buildDesktopPackInput(targetTexture: Texture | undefined, mode: ILayout
 function applyDesktopLayoutToScene(
   result: ReturnType<typeof layoutUv>,
   mode: ILayoutUvOptions["mode"],
+  updateProjectResolution: boolean,
 ): { cubes: Cube[]; meshes: Mesh[] } {
   const touchedCubes: Cube[] = [];
   const touchedMeshes: Mesh[] = [];
@@ -335,8 +345,10 @@ function applyDesktopLayoutToScene(
   }
 
   if (Project) {
-    Project.texture_width = result.uvSize.width;
-    Project.texture_height = result.uvSize.height;
+    if (updateProjectResolution) {
+      Project.texture_width = result.uvSize.width;
+      Project.texture_height = result.uvSize.height;
+    }
     if (mode === "box" || mode === "per_face") Project.box_uv = mode === "box";
   }
 
@@ -408,38 +420,72 @@ export function registerCraftTools(): void {
           height: texture?.getUVHeight?.() ?? Project.texture_height ?? 16,
         };
         const currentImage = texture && args.remap_pixels ? readCanvasRgba(texture) : undefined;
+        const pixelSize =
+          currentImage !== undefined
+            ? { width: currentImage.width, height: currentImage.height }
+            : texture && texture.width > 0 && texture.height > 0
+              ? { width: texture.width, height: texture.height }
+              : undefined;
+        const siblings = desktopMaterialSiblings(texture);
+        const siblingEntries = args.remap_pixels
+          ? siblings.flatMap((sib) => {
+              const buf = readCanvasRgba(sib);
+              return buf ? [{ texture: sib, image: buf }] : [];
+            })
+          : [];
         const input = buildDesktopPackInput(texture, args.mode);
         const result = layoutUv(
           {
             ...input,
             uvSize,
+            pixelSize,
             floatBoxSize: Boolean((Format as { box_uv_float_size?: boolean }).box_uv_float_size),
             image: currentImage,
+            ...(siblingEntries.length > 0 ? { extraImages: siblingEntries.map((s) => s.image) } : {}),
           },
           toLayoutOptions(args),
         );
         const remappedUrl = texture && result.remappedImage ? rgbaToDataUrl(result.remappedImage) : undefined;
+        const remappedSiblings = siblingEntries.flatMap((entry, idx) => {
+          const buf = result.remappedExtras?.[idx];
+          return buf ? [{ texture: entry.texture, url: rgbaToDataUrl(buf) }] : [];
+        });
 
+        const affectedTextures = [...(texture ? [texture] : []), ...siblings];
+        const affectedIds = new Set(affectedTextures.map((t) => t.uuid));
+        const otherTextures = (Texture.all ?? []).filter((t) => !affectedIds.has(t.uuid));
+        const perTextureUv = Boolean((Format as { per_texture_uv_size?: boolean }).per_texture_uv_size);
+        const uvResChanged = result.uvSize.width !== uvSize.width || result.uvSize.height !== uvSize.height;
+        if (uvResChanged && otherTextures.length > 0 && !perTextureUv) {
+          throw new Error(
+            `Format "${Format.id}" shares one UV resolution across all textures; resizing to ${result.uvSize.width}x${result.uvSize.height} would shift ${otherTextures.length} other texture(s). Use resize: "fixed" or lower texel_density.`,
+          );
+        }
+        const updateProjectResolution = otherTextures.length === 0 || !perTextureUv;
         const aspects: UndoAspects = {
           elements: [...(Cube.all ?? []), ...(Mesh.all ?? [])],
           uv_only: true,
           uv_mode: true,
-          ...(texture ? { textures: [texture], bitmap: Boolean(remappedUrl) } : {}),
+          ...(affectedTextures.length > 0 ? { textures: affectedTextures, bitmap: Boolean(remappedUrl || remappedSiblings.length > 0) } : {}),
         };
 
         runUndoableEdit(aspects, "Agent packed UV atlas", () => {
-          applyDesktopLayoutToScene(result, args.mode);
-          if (texture) {
-            if ("uv_width" in texture) (texture as unknown as { uv_width: number; uv_height: number }).uv_width = result.uvSize.width;
-            if ("uv_height" in texture) (texture as unknown as { uv_width: number; uv_height: number }).uv_height = result.uvSize.height;
-            if (remappedUrl) texture.fromDataURL(remappedUrl);
+          applyDesktopLayoutToScene(result, args.mode, updateProjectResolution);
+          for (const tex of affectedTextures) {
+            if ("uv_width" in tex) (tex as unknown as { uv_width: number; uv_height: number }).uv_width = result.uvSize.width;
+            if ("uv_height" in tex) (tex as unknown as { uv_width: number; uv_height: number }).uv_height = result.uvSize.height;
           }
+          if (texture && remappedUrl) texture.fromDataURL(remappedUrl);
+          for (const sib of remappedSiblings) sib.texture.fromDataURL(sib.url);
           Canvas.updateAll();
           UVEditor?.loadData?.();
         });
 
         if (texture && remappedUrl) {
           await decodeTextureImage(texture, "Failed to decode remapped texture image.").catch(() => undefined);
+        }
+        for (const sib of remappedSiblings) {
+          await decodeTextureImage(sib.texture, "Failed to decode remapped material map.").catch(() => undefined);
         }
 
         return createJsonResult({
@@ -477,37 +523,83 @@ export function registerCraftTools(): void {
           width: texture?.getUVWidth?.() ?? Project.texture_width ?? 16,
           height: texture?.getUVHeight?.() ?? Project.texture_height ?? 16,
         };
-        let image: IRgbaBuffer | undefined = texture && args.base === "keep" ? readCanvasRgba(texture) : undefined;
+        const existingCanvas = texture ? readCanvasRgba(texture) : undefined;
+        const existingPixelSize =
+          existingCanvas !== undefined
+            ? { width: existingCanvas.width, height: existingCanvas.height }
+            : texture && texture.width > 0 && texture.height > 0
+              ? { width: texture.width, height: texture.height }
+              : undefined;
+        let image: IRgbaBuffer | undefined = args.base === "keep" ? existingCanvas : undefined;
+        const siblingsToRemap = doLayout && !args.generate_pbr ? desktopMaterialSiblings(texture) : [];
+        const siblingEntries = siblingsToRemap.flatMap((sib) => {
+          const buf = readCanvasRgba(sib);
+          return buf ? [{ texture: sib, image: buf }] : [];
+        });
 
+        const initialUvSize = { ...uvSize };
         if (doLayout) {
           const input = buildDesktopPackInput(texture, layoutOpts.mode);
           layoutResult = layoutUv(
             {
               ...input,
               uvSize,
+              pixelSize: existingPixelSize,
               floatBoxSize: Boolean((Format as { box_uv_float_size?: boolean }).box_uv_float_size),
               image: args.base === "keep" ? image : undefined,
+              ...(siblingEntries.length > 0 ? { extraImages: siblingEntries.map((s) => s.image) } : {}),
             },
             layoutOpts,
           );
           uvSize = layoutResult.uvSize;
           if (layoutResult.remappedImage) image = layoutResult.remappedImage;
         }
+        const remappedSiblings = siblingEntries.flatMap((entry, idx) => {
+          const buf = layoutResult?.remappedExtras?.[idx];
+          return buf ? [{ texture: entry.texture, url: rgbaToDataUrl(buf) }] : [];
+        });
+
+        // Pre-discover existing PBR material group & maps BEFORE Undo.initEdit so Undo snapshots their original state.
+        const existingPbrGroup =
+          args.generate_pbr && texture && typeof TextureGroup === "function"
+            ? (typeof TextureGroup.all !== "undefined" ? TextureGroup.all : []).find((g) => g.uuid === texture!.group && g.is_material)
+            : undefined;
+        const existingPbrMaps =
+          existingPbrGroup
+            ? (Texture.all ?? []).filter(
+                (t) => t.group === existingPbrGroup.uuid && (t.pbr_channel === "normal" || t.pbr_channel === "mer"),
+              )
+            : [];
+
+        const layoutAffectedIds = new Set([...(texture ? [texture.uuid] : []), ...siblingsToRemap.map((s) => s.uuid), ...existingPbrMaps.map((m) => m.uuid)]);
+        const otherTextures = (Texture.all ?? []).filter((t) => !layoutAffectedIds.has(t.uuid));
+        const perTextureUv = Boolean((Format as { per_texture_uv_size?: boolean }).per_texture_uv_size);
+        if (
+          layoutResult &&
+          (layoutResult.uvSize.width !== initialUvSize.width || layoutResult.uvSize.height !== initialUvSize.height) &&
+          otherTextures.length > 0 &&
+          !perTextureUv
+        ) {
+          throw new Error(
+            `Format "${Format.id}" shares one UV resolution across all textures; resizing to ${layoutResult.uvSize.width}x${layoutResult.uvSize.height} would shift ${otherTextures.length} other texture(s). Use layout.resize: "fixed" or lower texel_density.`,
+          );
+        }
+        const updateProjectResolution = otherTextures.length === 0 || !perTextureUv;
 
         const inferredDensity =
           layoutResult?.texelDensity ??
           args.layout?.texel_density ??
-          (image ? 1 : inferUvTexelDensity(buildDesktopPaintScene(texture, uvSize).faces.map((f) => f.uvRect), uvSize));
-        const width = layoutResult?.width ?? image?.width ?? Math.round(uvSize.width * inferredDensity);
-        const height = layoutResult?.height ?? image?.height ?? Math.round(uvSize.height * inferredDensity);
+          (existingPixelSize ? 1 : inferUvTexelDensity(buildDesktopPaintScene(texture, uvSize).faces.map((f) => f.uvRect), uvSize));
+        const width = layoutResult?.width ?? existingPixelSize?.width ?? Math.round(uvSize.width * inferredDensity);
+        const height = layoutResult?.height ?? existingPixelSize?.height ?? Math.round(uvSize.height * inferredDensity);
         const baseImage: IRgbaBuffer =
           args.base === "keep" && image && image.width === width && image.height === height
             ? { width, height, data: new Uint8Array(image.data) }
             : { width, height, data: new Uint8Array(width * height * 4) };
 
         const elementsBefore: OutlinerElement[] = [...(Cube.all ?? []), ...(Mesh.all ?? [])];
-        const trackedTextures: Texture[] = texture ? [texture] : [];
-        const trackedGroups: TextureGroup[] = [];
+        const trackedTextures: Texture[] = [...new Set([...(texture ? [texture] : []), ...siblingsToRemap, ...existingPbrMaps])];
+        const trackedGroups: TextureGroup[] = existingPbrGroup ? [existingPbrGroup] : [];
         // `texture_groups` is a native runtime Undo aspect omitted from blockbench-types.
         const aspects = {
           elements: elementsBefore,
@@ -524,7 +616,7 @@ export function registerCraftTools(): void {
 
         // Apply layout first inside the undo transaction so world face UVs match painted texels.
         runUndoableEdit(aspects, "Agent painted procedural texture", () => {
-          if (layoutResult) applyDesktopLayoutToScene(layoutResult, layoutOpts.mode);
+          if (layoutResult) applyDesktopLayoutToScene(layoutResult, layoutOpts.mode, updateProjectResolution);
           const scene = buildDesktopPaintScene(texture, uvSize);
           paintResult = paintTexture(baseImage, scene, args.layers, {
             palettes: args.palettes,
@@ -557,23 +649,23 @@ export function registerCraftTools(): void {
             if (layoutResult) {
               if ("uv_width" in texture) (texture as unknown as { uv_width: number }).uv_width = uvSize.width;
               if ("uv_height" in texture) (texture as unknown as { uv_height: number }).uv_height = uvSize.height;
+              for (const sib of siblingsToRemap) {
+                if ("uv_width" in sib) (sib as unknown as { uv_width: number }).uv_width = uvSize.width;
+                if ("uv_height" in sib) (sib as unknown as { uv_height: number }).uv_height = uvSize.height;
+              }
+              for (const sib of remappedSiblings) sib.texture.fromDataURL(sib.url);
             }
           }
 
           if (pbrUrls && typeof TextureGroup === "function") {
             const stem = (texture.name || "material").replace(/\.png$/i, "");
-            const existingGroup = (typeof TextureGroup.all !== "undefined" ? TextureGroup.all : []).find(
-              (g) => g.uuid === texture!.group && g.is_material,
-            );
-            const group = existingGroup ?? new TextureGroup({ name: `${stem}_material`, is_material: true }).add();
-            if (!existingGroup) trackedGroups.push(group);
+            const group = existingPbrGroup ?? new TextureGroup({ name: `${stem}_material`, is_material: true }).add();
+            if (!existingPbrGroup) trackedGroups.push(group);
             texture.group = group.uuid;
             texture.pbr_channel = "color";
-            const allTextures = Texture.all ?? [];
             const upsertPbrChannel = (channel: "normal" | "mer", url: string): void => {
-              const existing = allTextures.find((t) => t.group === group.uuid && t.pbr_channel === channel);
+              const existing = existingPbrMaps.find((t) => t.pbr_channel === channel);
               if (existing) {
-                if (!trackedTextures.includes(existing)) trackedTextures.push(existing);
                 existing.fromDataURL(url);
                 return;
               }

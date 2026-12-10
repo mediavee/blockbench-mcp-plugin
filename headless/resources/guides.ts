@@ -16,8 +16,10 @@ Follow this fast loop to produce studio-grade models in minimal tool calls:
    - \`java_block\`: blocks/items (-16..32, origin centered at [8, 0, 8], group rotation forbidden).
    - \`bedrock\` / \`geckolib_model\`: articulated mobs, props, blocks with bones (origin at [0, 0, 0], front is -Z).
    - \`free\`: generic 3D with arbitrary meshes, lathe profiles, sweeps, and PBR.
-2. **Silhouette first (3 scale tiers)**:
-   - Avoid uniform "cube-stacking". Pair **primary mass** (torso, body, main housing), **secondary forms** (shoulders, roof overhangs, frames, limbs), and **tertiary accents** (rivets, hinges, trim, horns, straps, handles).
+2. **Authentic Minecraft Silhouette & Zero-Mixel Grid**:
+   - Give every creature, prop, or block an unmistakable **Minecraft / Vanilla+ feel**: bold, chunky, expressive proportions (like Mojang's Iron Golem, Warden, Breeze, or Sniffer) — broad hero torso, thick hanging arms or sturdy stance, oversized iconic facial features (heavy brow, nose/snout, deep-set glowing eyes, wide ears/horns), and clear negative space between limbs and torso.
+   - **Zero mixels (strict pixel grid)**: keep cube sizes to whole integers (\`[8, 8, 8]\`, \`[4, 12, 4]\`, \`[18, 12, 11]\`) and default to **\`texel_density: 1\`** (16 px per Minecraft block) so every texel has identical real-world size across the entire model. Avoid sub-unit fractional dimensions (\`1.3\`, \`0.7\`) that cause warped pixels and fiddly visual clutter.
+   - Pair **primary mass** (torso, head, main hull), **secondary forms** (broad shoulders, chunky fists, stepped hoods, thick angled ears/horns on clean \`15° / 22.5° / 45°\` tilts), and **tertiary accents** (bold clasps, tusks, rivets, core crystals — always >= 1u thick).
    - Build only the left half (\`*_l\`), then use \`mirror\` for guaranteed mathematical symmetry.
    - Use \`add_stack\`, \`add_profile\` (lathe), \`add_sweep\` (with \`rig: true\` for tails/horns), \`duplicate\` (linear or \`full_circle: true\` radial rings), and \`attach\` (flush or \`seat: 0.25\` contact) instead of manual coordinate math.
 3. **Rig & pivots**:
@@ -36,12 +38,13 @@ Follow this fast loop to produce studio-grade models in minimal tool calls:
 
 const PIXEL_ART_GUIDE = `# Studio Pixel-Art & Procedural Texturing Guide
 
-## Core Visual Taste Rules
-- **Hue-shifted ramps**: Never shade toward pure black or white. Built-in recipes and \`palette\` specs shift shadows cooler (blue-violet) and highlights warmer (golden yellow) in perceptual OKLab space.
-- **Clustered motifs, never random noise**: Use \`material\` recipes and coherent \`pattern\` layers (\`${PATTERN_KINDS.join("`, `")}\`) operating in palette steps.
-- **Value contrast**: Separate adjacent materials clearly (e.g., dark iron frame vs warm oak planks vs bright glowing core). Verify with \`bbmodel_render { mode: "value" }\`.
+## Core Visual Taste Rules (Minecraft / Vanilla+ Craft)
+- **Zero mixels & 1:1 grid**: Prefer \`texel_density: 1\` with integer cube dimensions so every pixel aligns with Minecraft's 16px-per-block world scale.
+- **Hue-shifted ramps (Jappa style)**: Never shade toward pure black or white. Built-in recipes and \`palette\` specs shift shadows cooler (blue-violet) and highlights warmer (golden yellow) in perceptual OKLab space.
+- **Restrained, gravity-aware weathering**: Keep surfaces calm and readable. Apply \`moss_clusters\` / \`cracks\` selectively where gravity or age places them (top faces \`faces: ["up"]\`, bases, shoulders) — never scatter bright speckles across every vertical face like military camo.
+- **Value contrast without blown highlights**: Separate adjacent materials clearly (e.g., dark forged iron vs warm wood vs glowing eyes). Do NOT stack strong \`edge\` + high-strength \`light\` on bright recipes like \`gold_trim\` — keep \`light.strength <= 0.3\` or target darker base materials so highlights stay rich rather than pure white. Verify with \`bbmodel_render { mode: "value" }\`.
 - **1px top-left edge bevel + 3D AO**: Add an \`edge\` layer (\`highlight: 1, shadow: 1, sides: "all"\`) and an \`ao\` layer (\`strength: 0.65, mode: "palette_step"\`) so overhangs and joints pop under flat Minecraft \`game\` lighting.
-- **Hand-placed focal details**: Use \`pixels\` ASCII glyphs with \`align: "center"\` for eyes, latches, faces, runes, cracks, and bolts — crisp details stay upright regardless of UV flip or rotation.
+- **Expressive focal pixels**: Use \`pixels\` ASCII glyphs with \`align: "center"\` for iconic Minecraft faces (deep brows, glowing 2px eyes, nose/jaw shadow, carved runes, locks) — stays upright regardless of UV flip or rotation.
 - **Emissive cores**: Glow recipes (\`glow_amber\`, \`glow_cyan\`, \`glow_emerald\`) are automatically protected from AO darkening and populate the emissive channel when \`generate_pbr: true\`.
 
 ## Built-in Studio Material Recipes (${Object.keys(RECIPES).length})
@@ -63,6 +66,7 @@ const ANIMATION_GUIDE = `# Blockbench 5.0 Animation Craft Guide
   - \`cycle_wave\`: smooth sine/cosine/triangle waves as \`catmullrom\` keys or live \`molang\` expressions.
   - \`follow_through\`: propagate delayed secondary motion down chains like \`["tail_1", "tail_2", "tail_3"]\`.
   - \`close_loop\`: guarantee matching start/end poses for \`loop: "loop"\` clips.
+- **Expressive weight & swing**: Use bold, readable Minecraft motion arcs (e.g., \`25-35°\` limb swings for heavy golems/mobs, subtle torso counter-lean and head stabilization, clear bounce on stride) rather than stiff \`±10°\` micro-ticks.
 - **Verification**:
   - \`bbmodel_validate_animations\` checks exact Bezier + Molang trajectories for \`ground_sink\`, OBB \`detachment\`, \`loop_continuity\`, and \`animated_interpenetration\`.
   - \`bbmodel_filmstrip\` renders 6-12 evenly spaced animation frames in one labeled contact strip with fixed framing.

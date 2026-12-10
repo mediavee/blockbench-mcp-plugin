@@ -170,7 +170,13 @@ function stripUndefined<T extends Record<string, Record<string, unknown>>>(faces
   return Object.fromEntries(Object.entries(faces).map(([key, face]) => [key, Object.fromEntries(Object.entries(face).filter(([, value]) => value !== undefined))])) as T;
 }
 
-function applyLayout(doc: IBBModel, result: ILayoutUvResult, textureIndex: number | undefined, mode: ILayoutUvOptions["mode"]): IBBModel {
+function applyLayout(
+  doc: IBBModel,
+  result: ILayoutUvResult,
+  textureIndex: number | undefined,
+  siblingIndices: ReadonlySet<number>,
+  mode: ILayoutUvOptions["mode"],
+): IBBModel {
   const elements = doc.elements.map((element) => {
     if (isCube(element)) {
       const layout = result.cubes[element.uuid];
@@ -180,7 +186,8 @@ function applyLayout(doc: IBBModel, result: ILayoutUvResult, textureIndex: numbe
         const updated: ICube = { ...element, box_uv: true, uv_offset: layout.uvOffset ?? [0, 0], mirror_uv: layout.mirrorUv === true, faces: stripUndefined(faces) };
         return refreshCubeBoxUv(updated, doc.meta);
       }
-      const faces = { ...element.faces };
+      const base = (element.box_uv ?? doc.meta.box_uv) ? refreshCubeBoxUv(element, doc.meta) : element;
+      const faces = { ...base.faces };
       for (const [face, next] of Object.entries(layout.faces)) {
         const { rotation: _old, ...rest } = faces[face] ?? { uv: next.uv };
         faces[face] = { ...rest, uv: next.uv, ...(next.rotation ? { rotation: next.rotation } : {}) };
@@ -197,7 +204,7 @@ function applyLayout(doc: IBBModel, result: ILayoutUvResult, textureIndex: numbe
   });
   const old = doc.resolution;
   const textures = doc.textures.map((texture, index) => {
-    if (index === textureIndex) return { ...texture, uv_width: result.uvSize.width, uv_height: result.uvSize.height };
+    if (index === textureIndex || siblingIndices.has(index)) return { ...texture, uv_width: result.uvSize.width, uv_height: result.uvSize.height };
     return texture.uv_width === undefined ? { ...texture, uv_width: old.width, uv_height: old.height } : texture;
   });
   const meta = mode === "box" || mode === "per_face" ? { ...doc.meta, box_uv: mode === "box" } : doc.meta;
@@ -213,28 +220,78 @@ export interface IModelLayout {
   warnings: string[];
 }
 
-/** Packs a model's UVs for one texture and moves that texture's pixels along. */
+/** Finds sibling textures in the same PBR material group (normal, MER, height) so repacking keeps all material channels aligned. */
+function materialSiblings(doc: IBBModel, textureIndex: number | undefined): number[] {
+  if (textureIndex === undefined) return [];
+  const texture = doc.textures[textureIndex];
+  const groupUuid = texture?.group;
+  if (!groupUuid) return [];
+  const isMaterial = (doc.texture_groups ?? []).some((g) => g.uuid === groupUuid && g.is_material === true);
+  if (!isMaterial) return [];
+  const siblings: number[] = [];
+  doc.textures.forEach((entry, idx) => {
+    if (idx !== textureIndex && entry.group === groupUuid) siblings.push(idx);
+  });
+  return siblings;
+}
+
+/** Packs a model's UVs for one texture and moves that texture's (and its PBR siblings') pixels along. */
 export function layoutModelUv(doc: IBBModel, options: ILayoutUvOptions & { texture?: string | number }): IModelLayout {
   const textureIndex = pickTexture(doc, options.texture);
   const texture = textureIndex === undefined ? undefined : doc.textures[textureIndex];
   const warnings: string[] = [];
   const image = texture && options.remapPixels !== false ? readTextureImage(texture) : undefined;
   if (texture && options.remapPixels !== false && !image) warnings.push(`Texture ${texture.name} is not embedded, so its pixels were not moved with the new UVs.`);
-  const result = layoutUv({ ...packInput(doc, textureIndex, options.mode), uvSize: uvSizeOf(doc, texture), floatBoxSize: FLOAT_BOX_UV_FORMATS.has(doc.meta.model_format), image }, options);
-  let next = applyLayout(doc, result, textureIndex, options.mode);
-  if (texture && result.remappedImage && textureIndex !== undefined) {
-    const { width, height, data } = result.remappedImage;
-    const source = pngDataUrl(encodePng(data, width, height));
+  const pixelSize =
+    image !== undefined
+      ? { width: image.width, height: image.height }
+      : texture && typeof texture.width === "number" && texture.width > 0 && typeof texture.height === "number" && texture.height > 0
+        ? { width: texture.width, height: texture.height }
+        : undefined;
+  const siblingIds = materialSiblings(doc, textureIndex);
+  const siblingBuffers: { index: number; image: IRgbaBuffer }[] = [];
+  if (options.remapPixels !== false) {
+    for (const idx of siblingIds) {
+      const sib = doc.textures[idx];
+      const sibImg = sib ? readTextureImage(sib) : undefined;
+      if (sibImg) siblingBuffers.push({ index: idx, image: sibImg });
+      else if (sib) warnings.push(`Material texture ${sib.name} is not embedded, so its pixels were not moved with the new UVs.`);
+    }
+  }
+  const result = layoutUv(
+    {
+      ...packInput(doc, textureIndex, options.mode),
+      uvSize: uvSizeOf(doc, texture),
+      pixelSize,
+      floatBoxSize: FLOAT_BOX_UV_FORMATS.has(doc.meta.model_format),
+      image,
+      ...(siblingBuffers.length > 0 ? { extraImages: siblingBuffers.map((s) => s.image) } : {}),
+    },
+    options,
+  );
+  let next = applyLayout(doc, result, textureIndex, new Set(siblingIds), options.mode);
+  const remappedByIndex = new Map<number, IRgbaBuffer>();
+  if (textureIndex !== undefined && result.remappedImage) remappedByIndex.set(textureIndex, result.remappedImage);
+  if (result.remappedExtras) {
+    siblingBuffers.forEach((sib, pos) => {
+      const remapped = result.remappedExtras?.[pos];
+      if (remapped) remappedByIndex.set(sib.index, remapped);
+    });
+  }
+  if (remappedByIndex.size > 0) {
     next = {
       ...next,
       textures: next.textures.map((entry, idx) => {
-        if (idx !== textureIndex) return entry;
+        const remapped = remappedByIndex.get(idx);
+        if (!remapped) return entry;
+        const { width, height, data } = remapped;
+        const source = pngDataUrl(encodePng(data, width, height));
         const { layers: _layers, ...rest } = entry;
         return { ...rest, source, width, height, path: "", relative_path: "", internal: true, saved: false, layers_enabled: false };
       }),
     };
   }
-  return { doc: next, result, ...(texture ? { texture: { uuid: texture.uuid, name: texture.name } } : {}), remapped: result.remappedImage !== undefined, warnings };
+  return { doc: next, result, ...(texture ? { texture: { uuid: texture.uuid, name: texture.name } } : {}), remapped: remappedByIndex.size > 0, warnings };
 }
 
 /** One-line summary of a layout result. */

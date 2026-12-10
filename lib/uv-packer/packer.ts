@@ -270,7 +270,8 @@ function mirrorRect(uv: UvRect, rotation: FaceRotation): UvRect {
 export function layoutUv(input: ILayoutUvInput, options: ILayoutUvOptions = {}): ILayoutUvResult {
   const mode = options.mode ?? "auto";
   const floatBoxSize = input.floatBoxSize ?? false;
-  const inferred = input.image ? Math.max(1, Math.round(input.image.width / input.uvSize.width)) : 1;
+  const refWidth = input.image?.width ?? input.pixelSize?.width;
+  const inferred = refWidth !== undefined ? Math.max(1, Math.round(refWidth / input.uvSize.width)) : 1;
   const density = options.texelDensity ?? inferred;
   if (!Number.isInteger(density) || density < 1 || density > 64) throw new Error(`texelDensity must be a whole number from 1 to 64, not ${density}.`);
   const maxSize = options.maxSize ?? 512;
@@ -359,7 +360,11 @@ export function layoutUv(input: ILayoutUvInput, options: ILayoutUvOptions = {}):
     return placed;
   };
 
-  const fixedPx: [number, number] = input.image ? [input.image.width, input.image.height] : [Math.round(input.uvSize.width * density), Math.round(input.uvSize.height * density)];
+  const fixedPx: [number, number] = input.image
+    ? [input.image.width, input.image.height]
+    : input.pixelSize
+      ? [input.pixelSize.width, input.pixelSize.height]
+      : [Math.round(input.uvSize.width * density), Math.round(input.uvSize.height * density)];
   const sizes: [number, number][] = options.resize === "fixed" ? [fixedPx] : candidateSizes(density, maxSize).map(([w, h]) => [w * density, h * density]);
   let atlas: { width: number; height: number; placed: Map<string, IPackedIsland> } | undefined;
   for (const [width, height] of sizes) {
@@ -466,14 +471,20 @@ export function layoutUv(input: ILayoutUvInput, options: ILayoutUvOptions = {}):
     cubes,
     meshes,
   };
-  if (input.image && options.remapPixels !== false) {
-    result.remappedImage = remapImage(input, result, atlas.placed, meshIslandsById, density, boxOf);
+  if (options.remapPixels !== false) {
+    if (input.image) {
+      result.remappedImage = remapImage(input.image, input, result, atlas.placed, meshIslandsById, density, boxOf);
+    }
+    if (input.extraImages && input.extraImages.length > 0) {
+      result.remappedExtras = input.extraImages.map((extra) => remapImage(extra, input, result, atlas.placed, meshIslandsById, density, boxOf));
+    }
   }
   return result;
 }
 
 /** Samples old face pixels into the new layout; only islands that own space are copied. */
 function remapImage(
+  image: IRgbaBuffer,
   input: ILayoutUvInput,
   result: ILayoutUvResult,
   placed: ReadonlyMap<string, IPackedIsland>,
@@ -481,8 +492,6 @@ function remapImage(
   density: number,
   boxOf: (cube: IPackCube) => boolean,
 ): IRgbaBuffer {
-  const image = input.image;
-  if (!image) throw new Error("No image to remap.");
   const out = new Uint8Array(result.width * result.height * 4);
   const sx = image.width / input.uvSize.width;
   const sy = image.height / input.uvSize.height;

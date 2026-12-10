@@ -44,6 +44,7 @@ function makeCanvas(width = 16, height = 16): ICanvasStub {
 }
 
 class FakeTexture {
+  static get all() { return textures; }
   uuid: string;
   id: string;
   name: string;
@@ -124,9 +125,11 @@ class FakeCube {
 let tools: IToolFixture;
 let cubes: FakeCube[];
 let textures: FakeTexture[];
+let textureGroups: { uuid: string; is_material: boolean }[];
 const project = { name: "crate", texture_width: 16, texture_height: 16, box_uv: false };
 let undoLabels: string[];
 let lastAspects: Record<string, unknown> | undefined;
+let initEditTextureCount = 0;
 let canvasUpdates: number;
 
 const undo = createUndoHost({
@@ -140,19 +143,21 @@ useGlobals(() => ({
   Format: { id: "free", optional_box_uv: true, box_uv_float_size: false },
   Cube: { get all() { return cubes; } },
   Mesh: { all: [] },
-  Texture: Object.assign(FakeTexture, { get all() { return textures; } }),
-  TextureGroup: Object.assign(
-    class {
-      uuid = "mat-1";
-      is_material = true;
-      constructor(public opts: Record<string, unknown>) {}
-      add() { return this; }
-    },
-    { all: [] as unknown[] },
-  ),
+  Texture: FakeTexture,
+  TextureGroup: class {
+    static get all() { return textureGroups; }
+    uuid = `mat-${textureGroups.length + 1}`;
+    is_material = true;
+    constructor(public opts: Record<string, unknown>) {}
+    add() {
+      textureGroups.push(this);
+      return this;
+    }
+  },
   Undo: {
     initEdit: (aspects: Record<string, unknown>) => {
       lastAspects = aspects;
+      initEditTextureCount = Array.isArray(aspects.textures) ? aspects.textures.length : 0;
       return undo.initEdit();
     },
     cancelEdit: (revert?: boolean) => undo.cancelEdit(revert),
@@ -176,6 +181,8 @@ beforeEach(() => {
   canvasUpdates = 0;
   Object.assign(project, { name: "crate", texture_width: 16, texture_height: 16, box_uv: false });
   textures = [];
+  textureGroups = [];
+  initEditTextureCount = 0;
   cubes = [
     new FakeCube("c1", "base", [-4, 0, -4], [4, 6, 4]),
     new FakeCube("c2", "lid", [-4, 6, -4], [4, 8, 4]),
@@ -233,5 +240,19 @@ describe("desktop craft tools", () => {
     expect(textures[0]!.source.startsWith("data:image/png;base64,")).toBe(true);
     expect(undoLabels).toEqual(["Agent painted procedural texture"]);
     expect(canvasUpdates).toBe(1);
+
+    // Repainting with base: "clear" & generate_pbr: true reuses the PBR group + maps and snapshots all 3 textures BEFORE Undo.initEdit!
+    const prevWidth = textures[0]!.width;
+    const repaint = (await tools.call("paint_model_procedural", {
+      base: "clear",
+      auto_layout_uv: false,
+      layers: [{ op: "material", targets: ["*"], recipe: "stone_brick" }],
+      generate_pbr: true,
+    })) as { content: { type: string; text: string }[] };
+    const reparsed = JSON.parse(repaint.content[0]!.text) as { texture: { width: number } };
+    expect(reparsed.texture.width).toBe(prevWidth);
+    expect(textures.length).toBe(3);
+    expect(textureGroups.length).toBe(1);
+    expect(initEditTextureCount).toBe(3);
   });
 });
