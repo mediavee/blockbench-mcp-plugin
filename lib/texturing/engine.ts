@@ -13,7 +13,7 @@
  */
 
 import { z } from "zod";
-import { fibonacciHemisphere, normalize, occludersNear, occlusionAt, rectToFace, sub } from "./ao";
+import { fibonacciHemisphere, normalize, occludersNear, occlusionAt, sub } from "./ao";
 import { type IPalette, luma, MATTE, paletteFromSpec, rampColors, shadeRgb, tintBase } from "./palettes";
 import { bayer4, hash32, type IAccent, type IRecipe, type IRecipeContext, OVERLAY_PATTERNS, PALETTE_ALIASES, PATTERNS, RECIPES } from "./recipes";
 import {
@@ -226,6 +226,30 @@ interface IRaster {
 
 const EPS = 1e-6;
 
+/** Infers the smallest power-of-two texel density (1, 2, 4, 8) that snaps packed fractional UVs onto whole image pixels. */
+export function inferUvTexelDensity(
+  uvRects: readonly (readonly [number, number, number, number])[],
+  uvSize: { width: number; height: number },
+  maxDim = 2048,
+): number {
+  if (uvRects.length === 0) return 1;
+  for (const d of [1, 2, 4, 8]) {
+    if (uvSize.width * d > maxDim || uvSize.height * d > maxDim) break;
+    let fits = true;
+    for (const uv of uvRects) {
+      for (const c of uv) {
+        if (Math.abs(c * d - Math.round(c * d)) > 1e-4) {
+          fits = false;
+          break;
+        }
+      }
+      if (!fits) break;
+    }
+    if (fits) return d;
+  }
+  return 1;
+}
+
 /** Maps a face's UV rectangle to face-local pixels, or `undefined` when it covers no image pixel. */
 function buildRaster(face: IFaceDescriptor, index: number, width: number, height: number, uvSize: { width: number; height: number }): IRaster | undefined {
   const sx = width / uvSize.width;
@@ -236,26 +260,42 @@ function buildRaster(face: IFaceDescriptor, index: number, width: number, height
   const x1 = Math.max(u1, u2) * sx;
   const y0 = Math.min(v1, v2) * sy;
   const y1 = Math.max(v1, v2) * sy;
-  const rectW = Math.max(1, Math.round(x1 - x0));
-  const rectH = Math.max(1, Math.round(y1 - y0));
+  const pxMin = Math.max(0, Math.floor(x0 + EPS));
+  const pxMax = Math.min(width, Math.ceil(x1 - EPS));
+  const pyMin = Math.max(0, Math.floor(y0 + EPS));
+  const pyMax = Math.min(height, Math.ceil(y1 - EPS));
+  const rectW = pxMax - pxMin;
+  const rectH = pyMax - pyMin;
+  if (rectW <= 0 || rectH <= 0) return undefined;
+  const flipX = u2 < u1;
+  const flipY = v2 < v1;
   const quarterTurn = face.rotation === 90 || face.rotation === 270;
   const w = quarterTurn ? rectH : rectW;
   const h = quarterTurn ? rectW : rectH;
   const map = new Int32Array(w * h).fill(-1);
-  let covered = 0;
-  for (let py = Math.max(0, Math.floor(y0 + EPS)); py < Math.min(height, Math.ceil(y1 - EPS)); py++) {
-    for (let px = Math.max(0, Math.floor(x0 + EPS)); px < Math.min(width, Math.ceil(x1 - EPS)); px++) {
-      const a = ((px + 0.5) / sx - u1) / (u2 - u1);
-      const b = ((py + 0.5) / sy - v1) / (v2 - v1);
-      if (a < 0 || a > 1 || b < 0 || b > 1) continue;
-      const [s, t] = rectToFace(a, b, face.rotation);
-      const lx = Math.min(w - 1, Math.floor(s * w));
-      const ly = Math.min(h - 1, Math.floor(t * h));
+  // Bijective 1:1 mapping of every overlapped texel ensures fractional UV bounds never drop pixels.
+  for (let py = pyMin; py < pyMax; py++) {
+    const iy = flipY ? rectH - 1 - (py - pyMin) : py - pyMin;
+    for (let px = pxMin; px < pxMax; px++) {
+      const ix = flipX ? rectW - 1 - (px - pxMin) : px - pxMin;
+      let lx: number;
+      let ly: number;
+      if (face.rotation === 90) {
+        lx = rectH - 1 - iy;
+        ly = ix;
+      } else if (face.rotation === 180) {
+        lx = rectW - 1 - ix;
+        ly = rectH - 1 - iy;
+      } else if (face.rotation === 270) {
+        lx = iy;
+        ly = rectW - 1 - ix;
+      } else {
+        lx = ix;
+        ly = iy;
+      }
       map[ly * w + lx] = py * width + px;
-      covered++;
     }
   }
-  if (covered === 0) return undefined;
   const [tl, tr, bl] = face.worldCorners;
   const across = sub(tr, tl);
   const downward = sub(bl, tl);

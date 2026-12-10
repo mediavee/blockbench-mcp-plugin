@@ -18,6 +18,7 @@ import {
   derivePbrMaps,
   type IAffine3,
   type ICubeGeometry,
+  inferUvTexelDensity,
   type IRgbaBuffer,
   obbOf,
   paintLayerSchema,
@@ -478,8 +479,12 @@ export function registerCraftTools(): void {
           if (layoutResult.remappedImage) image = layoutResult.remappedImage;
         }
 
-        const width = layoutResult?.width ?? image?.width ?? uvSize.width;
-        const height = layoutResult?.height ?? image?.height ?? uvSize.height;
+        const inferredDensity =
+          layoutResult?.texelDensity ??
+          args.layout?.texel_density ??
+          (image ? 1 : inferUvTexelDensity(buildDesktopPaintScene(texture, uvSize).faces.map((f) => f.uvRect), uvSize));
+        const width = layoutResult?.width ?? image?.width ?? Math.round(uvSize.width * inferredDensity);
+        const height = layoutResult?.height ?? image?.height ?? Math.round(uvSize.height * inferredDensity);
         const baseImage: IRgbaBuffer =
           args.base === "keep" && image && image.width === width && image.height === height
             ? { width, height, data: new Uint8Array(image.data) }

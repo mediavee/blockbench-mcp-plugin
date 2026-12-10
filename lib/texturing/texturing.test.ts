@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { buildScene, faceToRect, type ICubeGeometry } from "./ao";
-import { imageStats, paintTexture } from "./engine";
+import { imageStats, inferUvTexelDensity, paintTexture } from "./engine";
 import { buildHueShiftedRamp, parseHex } from "./palettes";
 import { derivePbrMaps } from "./pbr";
 import { RECIPES } from "./recipes";
@@ -307,5 +307,32 @@ describe("PBR maps", () => {
     const aloneMaps = derivePbrMaps(alone.image, alone.maps.height, alone.maps, { format: "free" });
     for (let y = 0; y < 16; y++) for (let x = 16; x < 32; x++) expect(pixel(free.normal, x, y)).toEqual(pixel(aloneMaps.normal, x, y));
     expect(imageStats(free.mer).coveragePercent).toBe(100);
+  });
+
+  test("fractional UV bounds cover every overlapped texel without gaps across rotations, and inferUvTexelDensity detects packed densities", () => {
+    for (const rotation of [0, 90, 180, 270] as const) {
+      const scene = buildScene(
+        [
+          {
+            elementId: "frac",
+            elementName: "frac",
+            groupName: null,
+            from: [0, 0, 0],
+            to: [5, 2, 2],
+            faces: { north: { uv: [1.5, 1.5, 6.5, 3.5], rotation } },
+          },
+        ],
+        { width: 16, height: 16 },
+      );
+      const painted = paintTexture(blank(16, 16), scene, [{ op: "fill", targets: ["frac"], color: "#44aa88" }]);
+      for (let y = 1; y <= 3; y++) {
+        for (let x = 1; x <= 6; x++) {
+          expect(pixel(painted.image, x, y)[3]).toBe(255);
+        }
+      }
+    }
+    expect(inferUvTexelDensity([[0, 0, 8, 8]], { width: 32, height: 32 })).toBe(1);
+    expect(inferUvTexelDensity([[79.5, 61.5, 84.5, 63.5]], { width: 128, height: 64 })).toBe(2);
+    expect(inferUvTexelDensity([[1.25, 2.5, 3.75, 4.0]], { width: 64, height: 64 })).toBe(4);
   });
 });

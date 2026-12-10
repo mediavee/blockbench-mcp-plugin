@@ -13,7 +13,7 @@
 
 import { z } from "zod";
 import { encodePng } from "@/lib/png-codec";
-import { buildScene, derivePbrMaps, type ICubeGeometry, type IPaintScene, type IRgbaBuffer, obbOf, PALETTE_ALIASES, paintLayerSchema, paintTexture, paletteSpecSchema, PATTERN_KINDS, RECIPES } from "@/lib/texturing";
+import { buildScene, derivePbrMaps, type ICubeGeometry, inferUvTexelDensity, type IPaintScene, type IRgbaBuffer, obbOf, PALETTE_ALIASES, paintLayerSchema, paintTexture, paletteSpecSchema, PATTERN_KINDS, RECIPES } from "@/lib/texturing";
 import { webAppField } from "../app/web-link";
 import { pngDataUrl } from "../document/png";
 import { CUBE_FACES, type IBBModel, isCube, isMesh, type Vec3 } from "../document/schema";
@@ -197,10 +197,12 @@ export function paintModel(doc: IBBModel, args: PaintArgs): { doc: IBBModel; sum
   const uvSize = uvSizeOf(working, texture);
   const existing = texture ? readTextureImage(texture) : undefined;
   if (texture && !existing) throw new Error(`Texture ${texture.name} is not embedded in the model (it links to a file). Embed it with bbmodel_add_texture, or paint a new one.`);
-  const density = layout?.result.texelDensity ?? args.layout?.texel_density ?? 1;
-  const base = existing ? (args.base === "clear" ? blank(existing.width, existing.height) : existing) : blank(Math.round(uvSize.width * density), Math.round(uvSize.height * density));
-
   const scene = paintSceneOf(working, textureIndex, uvSize);
+  const density =
+    layout?.result.texelDensity ??
+    args.layout?.texel_density ??
+    (existing ? 1 : inferUvTexelDensity(scene.faces.map((f) => f.uvRect), uvSize));
+  const base = existing ? (args.base === "clear" ? blank(existing.width, existing.height) : existing) : blank(Math.round(uvSize.width * density), Math.round(uvSize.height * density));
   const painted = paintTexture(base, scene, args.layers, { seed: args.seed, palettes: args.palettes });
   const { width, height } = painted.image;
   const source = pngDataUrl(encodePng(painted.image.data, width, height));
