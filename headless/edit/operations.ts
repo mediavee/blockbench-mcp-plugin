@@ -3,7 +3,7 @@
  *
  * Every write tool reduces to a list of operations applied in one
  * read-modify-write cycle, so a batch either lands completely or not at all.
- * Operations take a document and return a new one; nothing is mutated. Nodes are
+ * A batch owns its working state and shares untouched records with the input. Nodes are
  * addressed by UUID or exact name, the same way the desktop tools do.
  *
  * @module
@@ -20,10 +20,14 @@ import {
   type IBBModel,
   type ICube,
   type ICubeFace,
+  type IElement,
   isMesh,
   type IGroup,
   type IKeyframe,
   isCube,
+  isGroupRef,
+  type OutlinerNode,
+  type Vec3,
   type ITexture,
   type ITextureGroup,
   PBR_CHANNELS,
@@ -33,9 +37,9 @@ import {
   vec2Schema,
   vec3Schema,
 } from "../document/schema";
-import { ancestorsOf, detachNode, groupRef, indexModel, insertNode, resolveNode, subtreeIds } from "../document/tree";
+import { groupRef, indexNames, type NodeKind, resolveNode } from "../document/tree";
 import { boxUvSize, computeBoxUv, defaultFaceUv } from "../geometry/box-uv";
-import { addLocatorOp, applyAddLocator, applyRemoveParticleKeyframe, applySetParticleKeyframe, removeParticleKeyframeOp, setParticleKeyframeOp } from "./particle-operations";
+import { addLocatorOp, applyAddLocator, applyRemoveParticleKeyframe, applySetParticleKeyframe, EFFECTS_ANIMATOR_KEY, removeParticleKeyframeOp, setParticleKeyframeOp } from "./particle-operations";
 import { addMeshOp, addMeshPrimitiveOp, assignMeshTexture, editMeshOp, mapMeshUvOp, MESH_HANDLERS } from "./mesh-operations";
 import { findAnimation, freshUuid } from "./refs";
 
@@ -65,8 +69,10 @@ export const addGroupOp = z.object({
 export const addCubeOp = z.object({
   op: z.literal("add_cube"),
   name: z.string().min(1),
-  from: vec3Schema,
-  to: vec3Schema,
+  from: vec3Schema.optional().describe("Use with to, or provide center and size instead."),
+  to: vec3Schema.optional().describe("Use with from, or provide center and size instead."),
+  center: vec3Schema.optional().describe("Cube center; use with size and omit from and to."),
+  size: vec3Schema.optional().describe("Full [width, height, depth]; use with center."),
   origin: vec3Schema.optional().describe("Rotation pivot; defaults to the cube center."),
   rotation: vec3Schema.optional(),
   inflate: z.number().optional(),
@@ -88,6 +94,8 @@ export const updateNodeOp = z.object({
   rotation: vec3Schema.optional(),
   from: vec3Schema.optional().describe("Cubes only."),
   to: vec3Schema.optional().describe("Cubes only."),
+  center: vec3Schema.optional().describe("Cubes only. Use with size and omit from and to."),
+  size: vec3Schema.optional().describe("Cubes only. Full [width, height, depth]; use with center."),
   inflate: z.number().optional().describe("Cubes only."),
   uv_offset: vec2Schema.optional().describe("Cubes only."),
   faces: z.record(cubeFaceNameSchema, faceInputSchema).optional().describe("Cubes only. Per-face UV, texture or rotation changes; unlisted faces are kept."),
@@ -177,6 +185,10 @@ export const setKeyframeOp = z.object({
   time: z.number().min(0),
   value: fixedArray(keyValue, 3).describe("Numbers or Molang strings. Rotation in degrees, 5.0 sign convention."),
   interpolation: z.enum(["linear", "step", "catmullrom", "bezier"]).default("linear"),
+  bezier_left_value: vec3Schema.optional().describe("Incoming handle value offset per axis."),
+  bezier_left_time: vec3Schema.optional().describe("Incoming handle time offset in seconds per axis."),
+  bezier_right_value: vec3Schema.optional().describe("Outgoing handle value offset per axis."),
+  bezier_right_time: vec3Schema.optional().describe("Outgoing handle time offset in seconds per axis."),
 });
 
 /** Removes a keyframe. */
@@ -276,17 +288,288 @@ export function refreshBoxUv(cube: ICube, meta: IBBModel["meta"]): ICube {
   return { ...cube, faces };
 }
 
-function applyAddGroup(doc: IBBModel, op: z.infer<typeof addGroupOp>): [IBBModel, IOperationResult] {
-  const index = indexModel(doc);
-  const parent = op.parent ? resolveNode(index, op.parent, ["group"]).uuid : null;
-  const uuid = freshUuid(doc, op.uuid);
-  const group: IGroup = { name: op.name, uuid, origin: op.origin, rotation: op.rotation, export: true, visibility: true, mirror_uv: false, reset: false, color: 0, autouv: 0, shade: true, locked: false };
-  return [{ ...doc, groups: [...doc.groups, group], outliner: insertNode(doc.outliner, parent, groupRef(uuid)) }, { op: op.op, uuid, name: op.name }];
+interface IDraftRef {
+  node: OutlinerNode;
+  parent: IDraftRef | null;
+  children: Set<IDraftRef>;
 }
 
-function buildFaces(doc: IBBModel, op: z.infer<typeof addCubeOp>, boxUv: boolean): Record<CubeFaceName, ICubeFace> {
+class DraftOutliner {
+  private readonly root = new Set<IDraftRef>();
+  private readonly refs = new Map<string, Set<IDraftRef>>();
+
+  constructor(outliner: OutlinerNode[]) {
+    const stack = [{ entries: outliner.values(), parent: null as IDraftRef | null }];
+    while (stack.length > 0) {
+      const { entries, parent } = stack[stack.length - 1];
+      const { value: node, done } = entries.next();
+      if (done) {
+        stack.pop();
+        continue;
+      }
+      const entry = this.insert(parent, node);
+      if (isGroupRef(node)) stack.push({ entries: node.children.values(), parent: entry });
+    }
+  }
+
+  first(uuid: string): IDraftRef | undefined {
+    return this.refs.get(uuid)?.values().next().value;
+  }
+
+  parent(uuid: string): IDraftRef {
+    const entry = this.first(uuid);
+    if (!entry || !isGroupRef(entry.node)) throw new Error(`Parent group ${uuid} is not in the outliner.`);
+    return entry;
+  }
+
+  insert(parent: IDraftRef | null, node: OutlinerNode): IDraftRef {
+    const entry = { node, parent, children: new Set<IDraftRef>() };
+    const uuid = isGroupRef(node) ? node.uuid : node;
+    const refs = this.refs.get(uuid);
+    if (refs) refs.add(entry);
+    else this.refs.set(uuid, new Set([entry]));
+    (parent?.children ?? this.root).add(entry);
+    return entry;
+  }
+
+  move(uuid: string, parent: IDraftRef | null, fallback: OutlinerNode): void {
+    // A move only changes the containing sibling sets, even for a large subtree.
+    const entry = this.first(uuid);
+    for (let ancestor = parent; ancestor !== null; ancestor = ancestor.parent) {
+      if ((isGroupRef(ancestor.node) ? ancestor.node.uuid : ancestor.node) === uuid) {
+        throw new Error("Cannot move a group inside itself.");
+      }
+    }
+    if (!entry) {
+      this.insert(parent, fallback);
+      return;
+    }
+    for (const duplicate of this.refs.get(uuid) ?? []) {
+      if (duplicate !== entry) this.forgetSubtree(duplicate);
+    }
+    (entry.parent?.children ?? this.root).delete(entry);
+    entry.parent = parent;
+    (parent?.children ?? this.root).add(entry);
+  }
+
+  *descendants(parent: IDraftRef, visited = new Set<IDraftRef>()): IterableIterator<string> {
+    if (visited.has(parent)) return;
+    visited.add(parent);
+    const stack = [parent.children.values()];
+    while (stack.length > 0) {
+      const { value: entry, done } = stack[stack.length - 1].next();
+      if (done) {
+        stack.pop();
+        continue;
+      }
+      yield isGroupRef(entry.node) ? entry.node.uuid : entry.node;
+      if (entry.children.size > 0 && !visited.has(entry)) {
+        visited.add(entry);
+        stack.push(entry.children.values());
+      }
+    }
+  }
+
+  remove(uuid: string): Set<string> {
+    const first = this.first(uuid);
+    const removed = new Set([uuid, ...(first ? this.descendants(first) : [])]);
+    for (const entry of this.refs.get(uuid) ?? []) this.forgetSubtree(entry);
+    return removed;
+  }
+
+  private forgetSubtree(entry: IDraftRef): void {
+    (entry.parent?.children ?? this.root).delete(entry);
+    const stack = [entry];
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      const uuid = isGroupRef(current.node) ? current.node.uuid : current.node;
+      const refs = this.refs.get(uuid);
+      refs?.delete(current);
+      if (refs?.size === 0) this.refs.delete(uuid);
+      for (const child of current.children) stack.push(child);
+    }
+  }
+
+  toOutliner(): OutlinerNode[] {
+    const outliner: OutlinerNode[] = [];
+    const stack = [{ entries: this.root.values(), children: outliner }];
+    while (stack.length > 0) {
+      const { entries, children } = stack[stack.length - 1];
+      const { value: entry, done } = entries.next();
+      if (done) {
+        stack.pop();
+        continue;
+      }
+      if (isGroupRef(entry.node)) {
+        const node = { ...entry.node, children: [] as OutlinerNode[] };
+        children.push(node);
+        stack.push({ entries: entry.children.values(), children: node.children });
+      } else {
+        children.push(entry.node);
+      }
+    }
+    return outliner;
+  }
+}
+
+/** Slots keep document order and preserve untouched duplicate records in older files. */
+class DraftNodes<T extends IGroup | IElement> {
+  readonly byUuid = new Map<string, T>();
+  readonly names: Map<string, Set<string>>;
+  private readonly slots = new Map<string, number[]>();
+  private readonly entries: (T | undefined)[];
+
+  constructor(nodes: readonly T[]) {
+    this.entries = [...nodes];
+    nodes.forEach((node, slot) => {
+      this.byUuid.set(node.uuid, node);
+      const positions = this.slots.get(node.uuid);
+      if (positions) positions.push(slot);
+      else this.slots.set(node.uuid, [slot]);
+    });
+    this.names = indexNames(this.byUuid.values());
+  }
+
+  private unname(node: T): void {
+    const ids = this.names.get(node.name);
+    ids?.delete(node.uuid);
+    if (ids?.size === 0) this.names.delete(node.name);
+  }
+
+  set(node: T): void {
+    const previous = this.byUuid.get(node.uuid);
+    if (previous?.name !== node.name) {
+      if (previous) this.unname(previous);
+      const ids = this.names.get(node.name);
+      if (ids) ids.add(node.uuid);
+      else this.names.set(node.name, new Set([node.uuid]));
+    }
+    this.byUuid.set(node.uuid, node);
+    const positions = this.slots.get(node.uuid);
+    if (positions) {
+      for (const slot of positions) this.entries[slot] = node;
+    } else {
+      this.slots.set(node.uuid, [this.entries.length]);
+      this.entries.push(node);
+    }
+  }
+
+  delete(uuid: string): void {
+    const node = this.byUuid.get(uuid);
+    if (!node) return;
+    this.unname(node);
+    this.byUuid.delete(uuid);
+    for (const slot of this.slots.get(uuid) ?? []) this.entries[slot] = undefined;
+    this.slots.delete(uuid);
+  }
+
+  toArray(): T[] {
+    return this.entries.filter((node): node is T => node !== undefined);
+  }
+}
+
+class ModelDraft {
+  readonly doc: IBBModel;
+  readonly groups: DraftNodes<IGroup>;
+  readonly elements: DraftNodes<IElement>;
+  readonly touchedUuids = new Set<string>();
+  private readonly index: Parameters<typeof resolveNode>[0];
+  private readonly ownedAnimations = new WeakSet<IAnimation>();
+  private outliner?: DraftOutliner;
+
+  constructor(doc: IBBModel) {
+    this.doc = {
+      ...doc,
+      textures: [...doc.textures],
+      ...(doc.animations ? { animations: [...doc.animations] } : {}),
+      ...(doc.texture_groups ? { texture_groups: [...doc.texture_groups] } : {}),
+    };
+    this.groups = new DraftNodes(doc.groups);
+    this.elements = new DraftNodes(doc.elements);
+    this.index = {
+      groups: this.groups.byUuid,
+      elements: this.elements.byUuid,
+      names: { group: this.groups.names, element: this.elements.names },
+    };
+  }
+
+  get tree(): DraftOutliner {
+    return this.outliner ??= new DraftOutliner(this.doc.outliner);
+  }
+
+  resolve(ref: string, kinds?: readonly NodeKind[]): ReturnType<typeof resolveNode> {
+    return resolveNode(this.index, ref, kinds);
+  }
+
+  parent(ref: string | null | undefined): IDraftRef | null {
+    return ref ? this.tree.parent(this.resolve(ref, ["group"]).uuid) : null;
+  }
+
+  uuid(requested: string | undefined): string {
+    if (requested === undefined) return crypto.randomUUID();
+    if (this.groups.byUuid.has(requested) || this.elements.byUuid.has(requested) ||
+        [this.doc.textures, this.doc.animations ?? [], this.doc.texture_groups ?? []].some((list) => list.some(({ uuid }) => uuid === requested))) {
+      throw new Error(`UUID ${requested} is already used in this model.`);
+    }
+    return requested;
+  }
+
+  locatorNamed(name: string): IElement | undefined {
+    for (const uuid of this.elements.names.get(name) ?? []) {
+      const element = this.elements.byUuid.get(uuid);
+      if (element?.type === "locator") return element;
+    }
+  }
+
+  setElement(element: IElement): void {
+    this.elements.set(element);
+    this.touchedUuids.add(element.uuid);
+  }
+
+  setGroup(group: IGroup): void {
+    this.groups.set(group);
+    this.touchedUuids.add(group.uuid);
+  }
+
+  editAnimation(animation: IAnimation, index?: number): IAnimation {
+    if (this.ownedAnimations.has(animation)) return animation;
+    const animators = Object.assign(Object.create(null) as IAnimation["animators"], animation.animators);
+    const updated = { ...animation, animators };
+    const animations = this.doc.animations!;
+    animations[index ?? animations.indexOf(animation)] = updated;
+    this.ownedAnimations.add(updated);
+    return updated;
+  }
+
+  finish(): IBBModel {
+    return { ...this.doc, groups: this.groups.toArray(), elements: this.elements.toArray(), outliner: this.outliner?.toOutliner() ?? this.doc.outliner };
+  }
+}
+
+function applyAddGroup(draft: ModelDraft, op: z.infer<typeof addGroupOp>): IOperationResult {
+  const parent = draft.parent(op.parent);
+  const uuid = draft.uuid(op.uuid);
+  draft.setGroup({ name: op.name, uuid, origin: op.origin, rotation: op.rotation, export: true, visibility: true, mirror_uv: false, reset: false, color: 0, autouv: 0, shade: true, locked: false });
+  draft.tree.insert(parent, groupRef(uuid));
+  return { op: op.op, uuid, name: op.name };
+}
+
+function cubeBounds(op: { from?: Vec3; to?: Vec3; center?: Vec3; size?: Vec3 }): { from?: Vec3; to?: Vec3 } {
+  const { from, to, center, size } = op;
+  if (center === undefined && size === undefined) return { from, to };
+  if (from !== undefined || to !== undefined) throw new Error("Use center and size or from and to; do not mix them.");
+  if (!center || !size) throw new Error("center and size must be provided together.");
+  const corner = (sign: number): Vec3 => [
+    center[0] + sign * size[0] / 2,
+    center[1] + sign * size[1] / 2,
+    center[2] + sign * size[2] / 2,
+  ];
+  return { from: corner(-1), to: corner(1) };
+}
+
+function buildFaces(doc: IBBModel, op: z.infer<typeof addCubeOp>, from: Vec3, to: Vec3, boxUv: boolean): Record<CubeFaceName, ICubeFace> {
   const allTexture = op.texture === undefined ? undefined : resolveTexture(doc, op.texture);
-  const defaults = defaultFaceUv(op.from, op.to, doc.resolution);
+  const defaults = defaultFaceUv(from, to, doc.resolution);
   return Object.fromEntries(
     CUBE_FACES.map((face) => {
       const input = op.faces?.[face];
@@ -317,12 +600,14 @@ function mergeFaces(doc: IBBModel, faces: ICube["faces"], overrides: Partial<Rec
   );
 }
 
-function applyAddCube(doc: IBBModel, op: z.infer<typeof addCubeOp>): [IBBModel, IOperationResult] {
-  const index = indexModel(doc);
-  const parent = op.parent ? resolveNode(index, op.parent, ["group"]).uuid : null;
-  const uuid = freshUuid(doc, op.uuid);
+function applyAddCube(draft: ModelDraft, op: z.infer<typeof addCubeOp>): IOperationResult {
+  const { from, to } = cubeBounds(op);
+  if (!from || !to) throw new Error("add_cube needs from and to, or center and size.");
+  const parent = draft.parent(op.parent);
+  const uuid = draft.uuid(op.uuid);
+  const { doc } = draft;
   const boxUv = op.box_uv ?? doc.meta.box_uv;
-  const center = [0, 1, 2].map((axis) => round(((op.from[axis] ?? 0) + (op.to[axis] ?? 0)) / 2)) as unknown as ICube["origin"];
+  const center: Vec3 = [round((from[0] + to[0]) / 2), round((from[1] + to[1]) / 2), round((from[2] + to[2]) / 2)];
   const base: ICube = {
     name: op.name,
     box_uv: boxUv,
@@ -331,8 +616,8 @@ function applyAddCube(doc: IBBModel, op: z.infer<typeof addCubeOp>): [IBBModel, 
     light_emission: 0,
     render_order: "default",
     allow_mirror_modeling: true,
-    from: op.from,
-    to: op.to,
+    from,
+    to,
     autouv: 0,
     color: 0,
     origin: op.origin ?? center,
@@ -340,85 +625,81 @@ function applyAddCube(doc: IBBModel, op: z.infer<typeof addCubeOp>): [IBBModel, 
     ...(op.inflate ? { inflate: op.inflate } : {}),
     ...(op.uv_offset && op.uv_offset.some((value) => value !== 0) ? { uv_offset: op.uv_offset } : {}),
     ...(op.mirror_uv ? { mirror_uv: true } : {}),
-    faces: buildFaces(doc, op, boxUv),
+    faces: buildFaces(doc, op, from, to, boxUv),
     type: "cube",
     uuid,
   };
-  const cube = refreshBoxUv(base, doc.meta);
-  return [{ ...doc, elements: [...doc.elements, cube], outliner: insertNode(doc.outliner, parent, uuid) }, { op: op.op, uuid, name: op.name }];
+  draft.setElement(refreshBoxUv(base, doc.meta));
+  draft.tree.insert(parent, uuid);
+  return { op: op.op, uuid, name: op.name };
 }
 
-function applyUpdateNode(doc: IBBModel, op: z.infer<typeof updateNodeOp>): [IBBModel, IOperationResult] {
-  const index = indexModel(doc);
-  const target = resolveNode(index, op.target);
-  const moved = (() => {
-    if (op.parent === undefined) return doc.outliner;
-    const newParent = op.parent === null ? null : resolveNode(index, op.parent, ["group"]).uuid;
-    const { outliner, removed } = detachNode(doc.outliner, target.uuid);
-    const node = removed ?? (target.kind === "group" ? groupRef(target.uuid) : target.uuid);
-    if (newParent !== null && subtreeIds(node).includes(newParent)) throw new Error("Cannot move a group inside itself.");
-    return insertNode(outliner, newParent, node);
-  })();
+function applyUpdateNode(draft: ModelDraft, op: z.infer<typeof updateNodeOp>): IOperationResult {
+  const { uuid, kind } = draft.resolve(op.target);
+  if (op.parent !== undefined) draft.tree.move(uuid, draft.parent(op.parent), kind === "group" ? groupRef(uuid) : uuid);
   const shared = {
     ...(op.name === undefined ? {} : { name: op.name }),
     ...(op.origin === undefined ? {} : { origin: op.origin }),
     ...(op.rotation === undefined ? {} : { rotation: op.rotation }),
     ...(op.mirror_uv === undefined ? {} : { mirror_uv: op.mirror_uv }),
   };
-  if (target.kind === "group") {
-    const cubeOnly = [op.from, op.to, op.inflate, op.uv_offset, op.faces].some((value) => value !== undefined);
-    if (cubeOnly) throw new Error("from, to, inflate and uv_offset apply to cubes, not groups.");
-    const groups = doc.groups.map((group) => (group.uuid === target.uuid ? { ...group, ...shared } : group));
-    return [{ ...doc, groups, outliner: moved }, { op: op.op, uuid: target.uuid, name: op.name ?? index.groups.get(target.uuid)?.name }];
+  const cubeOnly = [op.from, op.to, op.center, op.size, op.inflate, op.uv_offset, op.faces].some((value) => value !== undefined);
+  if (kind === "group") {
+    const group = draft.groups.byUuid.get(uuid)!;
+    if (cubeOnly) throw new Error("from, to, center, size, inflate, uv_offset and faces apply to cubes, not groups.");
+    draft.setGroup({ ...group, ...shared });
+    return { op: op.op, uuid, name: op.name ?? group.name };
   }
-  const elements = doc.elements.map((element) => {
-    if (element.uuid !== target.uuid) return element;
-    if (!isCube(element)) {
-      const cubeOnly = [op.from, op.to, op.inflate, op.uv_offset, op.faces].some((value) => value !== undefined);
-      if (cubeOnly) throw new Error(`${element.name} is a ${element.type}; from, to, inflate and uv_offset apply to cubes.`);
-      return { ...element, ...shared };
-    }
+  const element = draft.elements.byUuid.get(uuid)!;
+  if (isCube(element)) {
+    const { from, to } = cubeBounds(op);
     const updated: ICube = {
       ...element,
       ...shared,
-      ...(op.from === undefined ? {} : { from: op.from }),
-      ...(op.to === undefined ? {} : { to: op.to }),
+      ...(from === undefined ? {} : { from }),
+      ...(to === undefined ? {} : { to }),
       ...(op.inflate === undefined ? {} : { inflate: op.inflate }),
       ...(op.uv_offset === undefined ? {} : { uv_offset: op.uv_offset }),
-      ...(op.faces === undefined ? {} : { faces: mergeFaces(doc, element.faces, op.faces) }),
+      ...(op.faces === undefined ? {} : { faces: mergeFaces(draft.doc, element.faces, op.faces) }),
     };
-    return refreshBoxUv(updated, doc.meta);
+    draft.setElement(refreshBoxUv(updated, draft.doc.meta));
+  } else {
+    if (cubeOnly) throw new Error(`${element.name} is a ${element.type}; from, to, center, size, inflate, uv_offset and faces apply to cubes.`);
+    draft.setElement({ ...element, ...shared });
+  }
+  return { op: op.op, uuid, name: op.name ?? element.name };
+}
+
+function applyRemoveNode(draft: ModelDraft, op: z.infer<typeof removeNodeOp>): IOperationResult {
+  const { uuid } = draft.resolve(op.target);
+  const removed = draft.tree.remove(uuid);
+  for (const id of removed) {
+    draft.groups.delete(id);
+    draft.elements.delete(id);
+    draft.touchedUuids.add(id);
+  }
+  // Animator cleanup must precede any operation that reuses a removed UUID.
+  draft.doc.animations?.forEach((animation, index) => {
+    let owned: IAnimation | undefined;
+    for (const id of removed) {
+      if (!Object.hasOwn(animation.animators, id)) continue;
+      owned ??= draft.editAnimation(animation, index);
+      delete owned.animators[id];
+    }
   });
-  return [{ ...doc, elements, outliner: moved }, { op: op.op, uuid: target.uuid, name: op.name ?? index.elements.get(target.uuid)?.name }];
+  return { op: op.op, uuid, detail: `removed ${removed.size} node(s)` };
 }
 
-function applyRemoveNode(doc: IBBModel, op: z.infer<typeof removeNodeOp>): [IBBModel, IOperationResult] {
-  const index = indexModel(doc);
-  const target = resolveNode(index, op.target);
-  const { outliner, removed } = detachNode(doc.outliner, target.uuid);
-  const doomed = new Set(removed ? subtreeIds(removed) : [target.uuid]);
-  const animations = doc.animations?.map((animation) => ({
-    ...animation,
-    animators: Object.fromEntries(Object.entries(animation.animators).filter(([id]) => !doomed.has(id))),
-  }));
-  const next: IBBModel = {
-    ...doc,
-    outliner,
-    groups: doc.groups.filter((group) => !doomed.has(group.uuid)),
-    elements: doc.elements.filter((element) => !doomed.has(element.uuid)),
-    ...(animations ? { animations } : {}),
-  };
-  return [next, { op: op.op, uuid: target.uuid, detail: `removed ${doomed.size} node(s)` }];
-}
-
-function applyAddTexture(doc: IBBModel, op: z.infer<typeof addTextureOp>): [IBBModel, IOperationResult] {
-  const uuid = freshUuid(doc, op.uuid);
+function applyAddTexture(draft: ModelDraft, op: z.infer<typeof addTextureOp>): IOperationResult {
+  const { doc } = draft;
+  const uuid = draft.uuid(op.uuid);
+  const index = doc.textures.length;
   const texture: ITexture = {
     path: "",
     name: op.name,
     folder: "",
     namespace: "",
-    id: String(doc.textures.length),
+    id: String(index),
     width: op.width,
     height: op.height,
     uv_width: doc.resolution.width,
@@ -441,13 +722,11 @@ function applyAddTexture(doc: IBBModel, op: z.infer<typeof addTextureOp>): [IBBM
     source: op.source,
     ...(op.wrap_mode ? { wrap_mode: op.wrap_mode } : {}),
   };
-  const withTexture: IBBModel = { ...doc, textures: [...doc.textures, texture] };
-  if (op.material === undefined) {
-    if (op.channel !== undefined) throw new Error("channel needs a material.");
-    return [withTexture, { op: op.op, uuid, name: op.name, detail: `index ${doc.textures.length}` }];
-  }
-  const placed = placeInMaterial(withTexture, uuid, op.material, op.channel ?? "color");
-  return [placed, { op: op.op, uuid, name: op.name, detail: `index ${doc.textures.length}, ${op.channel ?? "color"} of ${op.material}` }];
+  if (op.material === undefined && op.channel !== undefined) throw new Error("channel needs a material.");
+  const channel = op.channel ?? "color";
+  doc.textures.push(op.material === undefined ? texture : placeInMaterial(doc, texture, op.material, channel));
+  const detail = op.material === undefined ? `index ${index}` : `index ${index}, ${channel} of ${op.material}`;
+  return { op: op.op, uuid, name: op.name, detail };
 }
 
 /** Resolves a material (a texture group with `is_material`) by UUID or name. */
@@ -465,23 +744,21 @@ export function resolveMaterial(doc: IBBModel, ref: string): ITextureGroup {
  * @throws Error when the channel is already filled by another texture, or when normal and height would coexist
  *   (Bedrock texture sets allow only one of them).
  */
-function placeInMaterial(doc: IBBModel, textureUuid: string, materialRef: string, channel: PbrChannel): IBBModel {
+function placeInMaterial(doc: IBBModel, texture: ITexture, materialRef: string, channel: PbrChannel): ITexture {
   const material = resolveMaterial(doc, materialRef);
-  const siblings = doc.textures.filter((texture) => texture.group === material.uuid && texture.uuid !== textureUuid);
+  const siblings = doc.textures.filter((entry) => entry.group === material.uuid && entry.uuid !== texture.uuid);
   const channelOf = (texture: ITexture): string => texture.pbr_channel ?? "color";
   const occupant = siblings.find((texture) => channelOf(texture) === channel);
   if (occupant) throw new Error(`Material ${material.name} already has a ${channel} texture (${occupant.name}); move it out with update_texture first.`);
   const exclusive = ({ normal: "height", height: "normal" } as Readonly<Record<string, string>>)[channel];
   const conflict = exclusive === undefined ? undefined : siblings.find((texture) => channelOf(texture) === exclusive);
   if (conflict) throw new Error(`Material ${material.name} already has a ${exclusive} texture (${conflict.name}); a material uses normal or height, not both.`);
-  return {
-    ...doc,
-    textures: doc.textures.map((texture) => (texture.uuid === textureUuid ? { ...texture, group: material.uuid, pbr_channel: channel } : texture)),
-  };
+  return { ...texture, group: material.uuid, pbr_channel: channel };
 }
 
-function applyAddMaterial(doc: IBBModel, op: z.infer<typeof addMaterialOp>): [IBBModel, IOperationResult] {
-  const uuid = freshUuid(doc, op.uuid);
+function applyAddMaterial(draft: ModelDraft, op: z.infer<typeof addMaterialOp>): IOperationResult {
+  const { doc } = draft;
+  const uuid = draft.uuid(op.uuid);
   const taken = (doc.texture_groups ?? []).some((group) => group.name === op.name);
   if (taken) throw new Error(`A material or texture group named ${op.name} already exists.`);
   const material: ITextureGroup = {
@@ -495,10 +772,11 @@ function applyAddMaterial(doc: IBBModel, op: z.infer<typeof addMaterialOp>): [IB
       saved: false,
     },
   };
-  return [{ ...doc, texture_groups: [...(doc.texture_groups ?? []), material] }, { op: op.op, uuid, name: op.name }];
+  (doc.texture_groups ??= []).push(material);
+  return { op: op.op, uuid, name: op.name };
 }
 
-function applyUpdateMaterial(doc: IBBModel, op: z.infer<typeof updateMaterialOp>): [IBBModel, IOperationResult] {
+function applyUpdateMaterial({ doc }: ModelDraft, op: z.infer<typeof updateMaterialOp>): IOperationResult {
   const material = resolveMaterial(doc, op.target);
   const config = {
     ...material.material_config,
@@ -508,75 +786,75 @@ function applyUpdateMaterial(doc: IBBModel, op: z.infer<typeof updateMaterialOp>
     saved: false,
   };
   const updated: ITextureGroup = { ...material, ...(op.name === undefined ? {} : { name: op.name }), material_config: config };
-  const groups = (doc.texture_groups ?? []).map((group) => (group.uuid === material.uuid ? updated : group));
-  return [{ ...doc, texture_groups: groups }, { op: op.op, uuid: material.uuid, name: updated.name }];
+  const groups = doc.texture_groups!;
+  groups[groups.indexOf(material)] = updated;
+  return { op: op.op, uuid: material.uuid, name: updated.name };
 }
 
-function applyUpdateTexture(doc: IBBModel, op: z.infer<typeof updateTextureOp>): [IBBModel, IOperationResult] {
-  const target = doc.textures[resolveTexture(doc, op.target)];
+function applyUpdateTexture({ doc }: ModelDraft, op: z.infer<typeof updateTextureOp>): IOperationResult {
+  const index = resolveTexture(doc, op.target);
+  const target = doc.textures[index];
   if (!target) throw new Error(`Texture ${op.target} not found.`);
   if (op.source !== undefined && (op.width === undefined || op.height === undefined)) throw new Error("source needs width and height.");
-  // Blockbench loads relative_path, then path, before the embedded source (bbmodel codec), and draws
-  // enabled layers instead of the source (Texture.updateLayerChanges). A new image therefore drops the
-  // file link and the layers, like add_texture's entries; internal and unsaved match Texture.fromDataURL.
-  const withImage = (texture: ITexture): ITexture => {
-    if (op.source === undefined) return texture;
-    const { layers: _layers, ...rest } = texture;
-    return { ...rest, source: op.source, width: op.width, height: op.height, path: "", relative_path: "", internal: true, saved: false, layers_enabled: false };
+  const updated: ITexture = {
+    ...target,
+    ...(op.name === undefined ? {} : { name: op.name }),
+    ...(op.wrap_mode === undefined ? {} : { wrap_mode: op.wrap_mode }),
+    ...(op.render_mode === undefined ? {} : { render_mode: op.render_mode }),
   };
-  const renamed: IBBModel = {
-    ...doc,
-    textures: doc.textures.map((texture) =>
-      texture.uuid === target.uuid
-        ? { ...withImage(texture), ...(op.name === undefined ? {} : { name: op.name }), ...(op.wrap_mode === undefined ? {} : { wrap_mode: op.wrap_mode }), ...(op.render_mode === undefined ? {} : { render_mode: op.render_mode }) }
-        : texture,
-    ),
-  };
+  if (op.source !== undefined) {
+    // Blockbench prefers file paths and enabled layers over an embedded source.
+    delete updated.layers;
+    Object.assign(updated, { source: op.source, width: op.width, height: op.height, path: "", relative_path: "", internal: true, saved: false, layers_enabled: false });
+  }
   if (op.material === null) {
-    const detached: IBBModel = {
-      ...renamed,
-      textures: renamed.textures.map((texture) => {
-        if (texture.uuid !== target.uuid) return texture;
-        const { group: _group, ...rest } = texture;
-        return { ...rest, pbr_channel: "color" };
-      }),
-    };
-    return [detached, { op: op.op, uuid: target.uuid, detail: "removed from its material" }];
+    delete updated.group;
+    updated.pbr_channel = "color";
+    doc.textures[index] = updated;
+    return { op: op.op, uuid: target.uuid, detail: "removed from its material" };
   }
   const materialRef = op.material ?? target.group;
   if (materialRef === undefined) {
     if (op.channel !== undefined) throw new Error(`${target.name} is not in a material; pass material with channel.`);
-    return [renamed, { op: op.op, uuid: target.uuid }];
+    doc.textures[index] = updated;
+    return { op: op.op, uuid: target.uuid };
   }
   const channel = op.channel ?? ((target.pbr_channel as PbrChannel | undefined) ?? "color");
-  return [placeInMaterial(renamed, target.uuid, materialRef, channel), { op: op.op, uuid: target.uuid, detail: `${channel} of ${resolveMaterial(renamed, materialRef).name}` }];
+  doc.textures[index] = placeInMaterial(doc, updated, materialRef, channel);
+  return { op: op.op, uuid: target.uuid, detail: `${channel} of ${resolveMaterial(doc, materialRef).name}` };
 }
 
-function applyAssignTexture(doc: IBBModel, op: z.infer<typeof assignTextureOp>): [IBBModel, IOperationResult] {
-  const index = indexModel(doc);
-  const texture = op.texture === null ? null : resolveTexture(doc, op.texture);
-  const faces = op.faces ?? [...CUBE_FACES];
-  const targets = new Set(
-    op.targets.flatMap((ref) => {
-      const node = resolveNode(index, ref);
-      if (node.kind === "element") return [node.uuid];
-      return doc.elements.filter((element) => ancestorsOf(index, element.uuid).includes(node.uuid)).map((element) => element.uuid);
-    }),
-  );
-  const elements = doc.elements.map((element) => {
-    if (!targets.has(element.uuid)) return element;
-    if (isMesh(element)) return assignMeshTexture(element, texture, op.mesh_faces);
-    if (!isCube(element)) return element;
-    const updated = Object.fromEntries(
-      Object.entries(element.faces).map(([face, data]) => [face, faces.includes(face as CubeFaceName) ? { ...data, texture } : data]),
-    );
-    return { ...element, faces: updated };
-  });
-  return [{ ...doc, elements }, { op: op.op, detail: `${targets.size} element(s)` }];
+function applyAssignTexture(draft: ModelDraft, op: z.infer<typeof assignTextureOp>): IOperationResult {
+  const texture = op.texture === null ? null : resolveTexture(draft.doc, op.texture);
+  const faces = op.faces ?? CUBE_FACES;
+  const targets = new Set<string>();
+  const visited = new Set<IDraftRef>();
+  for (const ref of op.targets) {
+    const node = draft.resolve(ref);
+    if (node.kind === "element") targets.add(node.uuid);
+    else {
+      const parent = draft.tree.first(node.uuid);
+      if (!parent) continue;
+      for (const uuid of draft.tree.descendants(parent, visited)) {
+        if (draft.elements.byUuid.has(uuid)) targets.add(uuid);
+      }
+    }
+  }
+  for (const uuid of targets) {
+    const element = draft.elements.byUuid.get(uuid)!;
+    if (isMesh(element)) draft.setElement(assignMeshTexture(element, texture, op.mesh_faces));
+    if (isCube(element)) {
+      const updated = Object.fromEntries(
+        Object.entries(element.faces).map(([face, data]) => [face, faces.includes(face as CubeFaceName) ? { ...data, texture } : data]),
+      );
+      draft.setElement({ ...element, faces: updated });
+    }
+  }
+  return { op: op.op, detail: `${targets.size} element(s)` };
 }
 
-function applyAddAnimation(doc: IBBModel, op: z.infer<typeof addAnimationOp>): [IBBModel, IOperationResult] {
-  const uuid = freshUuid(doc, op.uuid);
+function applyAddAnimation(draft: ModelDraft, op: z.infer<typeof addAnimationOp>): IOperationResult {
+  const uuid = draft.uuid(op.uuid);
   const animation: IAnimation = {
     uuid,
     name: op.name,
@@ -591,30 +869,36 @@ function applyAddAnimation(doc: IBBModel, op: z.infer<typeof addAnimationOp>): [
     loop_delay: "",
     animators: {},
   };
-  return [{ ...doc, animations: [...(doc.animations ?? []), animation] }, { op: op.op, uuid, name: op.name }];
+  (draft.doc.animations ??= []).push(animation);
+  return { op: op.op, uuid, name: op.name };
 }
 
-function applyRemoveAnimation(doc: IBBModel, op: z.infer<typeof removeAnimationOp>): [IBBModel, IOperationResult] {
+function applyRemoveAnimation({ doc }: ModelDraft, op: z.infer<typeof removeAnimationOp>): IOperationResult {
   const animation = findAnimation(doc, op.animation);
-  return [{ ...doc, animations: (doc.animations ?? []).filter((entry) => entry.uuid !== animation.uuid) }, { op: op.op, uuid: animation.uuid, name: animation.name }];
+  const animations = doc.animations!;
+  for (let index = animations.length - 1; index >= 0; index--) {
+    if (animations[index].uuid === animation.uuid) animations.splice(index, 1);
+  }
+  return { op: op.op, uuid: animation.uuid, name: animation.name };
 }
 
-function updateAnimator(doc: IBBModel, animationRef: string, boneRef: string, edit: (keys: IKeyframe[]) => IKeyframe[]): { doc: IBBModel; animation: IAnimation; bone: IGroup } {
-  const animation = findAnimation(doc, animationRef);
-  const index = indexModel(doc);
-  const boneId = resolveNode(index, boneRef, ["group"]).uuid;
-  const bone = index.groups.get(boneId);
-  if (!bone) throw new Error(`Group ${boneRef} not found.`);
-  const animator = animation.animators[boneId] ?? { name: bone.name, type: "bone", keyframes: [] };
-  const updated: IAnimation = { ...animation, animators: { ...animation.animators, [boneId]: { ...animator, keyframes: edit(animator.keyframes) } } };
-  const animations = (doc.animations ?? []).map((entry) => (entry.uuid === animation.uuid ? updated : entry));
-  return { doc: { ...doc, animations }, animation: updated, bone };
+function updateAnimator(draft: ModelDraft, animationRef: string, boneRef: string, edit: (keys: IKeyframe[]) => IKeyframe[]): { animation: IAnimation; bone: IGroup } {
+  const animation = findAnimation(draft.doc, animationRef);
+  const boneId = draft.resolve(boneRef, ["group"]).uuid;
+  const bone = draft.groups.byUuid.get(boneId)!;
+  const animator = Object.hasOwn(animation.animators, boneId)
+    ? animation.animators[boneId]
+    : { name: bone.name, type: "bone", keyframes: [] };
+  const keyframes = edit(animator.keyframes);
+  const updated = draft.editAnimation(animation);
+  updated.animators[boneId] = { ...animator, keyframes };
+  return { animation: updated, bone };
 }
 
 const sameSlot = (key: IKeyframe, channel: string, time: number): boolean => key.channel === channel && Math.abs(key.time - time) < 1e-6;
 
-function applySetKeyframe(doc: IBBModel, op: z.infer<typeof setKeyframeOp>): [IBBModel, IOperationResult] {
-  const [x, y, z] = op.value;
+function applySetKeyframe(draft: ModelDraft, op: z.infer<typeof setKeyframeOp>): IOperationResult {
+  const { value: [x, y, z], bezier_left_value, bezier_left_time, bezier_right_value, bezier_right_time } = op;
   const keyframe: IKeyframe = {
     channel: op.channel,
     data_points: [{ x: String(x), y: String(y), z: String(z) }],
@@ -622,34 +906,91 @@ function applySetKeyframe(doc: IBBModel, op: z.infer<typeof setKeyframeOp>): [IB
     time: op.time,
     color: -1,
     interpolation: op.interpolation,
+    ...(bezier_left_value === undefined ? {} : { bezier_left_value }),
+    ...(bezier_left_time === undefined ? {} : { bezier_left_time }),
+    ...(bezier_right_value === undefined ? {} : { bezier_right_value }),
+    ...(bezier_right_time === undefined ? {} : { bezier_right_time }),
   };
-  const result = updateAnimator(doc, op.animation, op.bone, (keys) => [...keys.filter((key) => !sameSlot(key, op.channel, op.time)), keyframe].toSorted((a, b) => a.time - b.time));
+  const result = updateAnimator(draft, op.animation, op.bone, (keys) => [...keys.filter((key) => !sameSlot(key, op.channel, op.time)), keyframe].toSorted((a, b) => a.time - b.time));
   const extended = op.time > result.animation.length ? ` (past the clip length ${result.animation.length}s)` : "";
-  return [result.doc, { op: op.op, uuid: keyframe.uuid, name: result.bone.name, detail: `${op.channel} at ${op.time}s${extended}` }];
+  return { op: op.op, uuid: keyframe.uuid, name: result.bone.name, detail: `${op.channel} at ${op.time}s${extended}` };
 }
 
-function applyRemoveKeyframe(doc: IBBModel, op: z.infer<typeof removeKeyframeOp>): [IBBModel, IOperationResult] {
-  const boneId = resolveNode(indexModel(doc), op.bone, ["group"]).uuid;
-  const existing = findAnimation(doc, op.animation).animators[boneId]?.keyframes ?? [];
-  const removed = existing.filter((key) => sameSlot(key, op.channel, op.time)).length;
-  if (removed === 0) throw new Error(`No ${op.channel} keyframe at ${op.time}s on ${op.bone}.`);
-  const result = updateAnimator(doc, op.animation, op.bone, (keys) => keys.filter((key) => !sameSlot(key, op.channel, op.time)));
-  return [result.doc, { op: op.op, name: result.bone.name, detail: `removed ${removed}` }];
+function applyRemoveKeyframe(draft: ModelDraft, op: z.infer<typeof removeKeyframeOp>): IOperationResult {
+  let removed = 0;
+  const { bone } = updateAnimator(draft, op.animation, op.bone, (keys) => {
+    const remaining = keys.filter((key) => !sameSlot(key, op.channel, op.time));
+    removed = keys.length - remaining.length;
+    if (removed === 0) throw new Error(`No ${op.channel} keyframe at ${op.time}s on ${op.bone}.`);
+    return remaining;
+  });
+  return { op: op.op, name: bone.name, detail: `removed ${removed}` };
 }
 
-function applySetModelProperties(doc: IBBModel, op: z.infer<typeof setModelPropertiesOp>): [IBBModel, IOperationResult] {
-  return [
-    {
-      ...doc,
-      ...(op.name === undefined ? {} : { name: op.name }),
-      ...(op.model_identifier === undefined ? {} : { model_identifier: op.model_identifier }),
-      ...(op.resolution === undefined ? {} : { resolution: { ...doc.resolution, ...op.resolution } }),
-    },
-    { op: op.op },
-  ];
+function applySetModelProperties({ doc }: ModelDraft, op: z.infer<typeof setModelPropertiesOp>): IOperationResult {
+  if (op.name !== undefined) doc.name = op.name;
+  if (op.model_identifier !== undefined) doc.model_identifier = op.model_identifier;
+  if (op.resolution !== undefined) doc.resolution = { ...doc.resolution, ...op.resolution };
+  return { op: op.op };
 }
 
-type Handler<K extends Operation["op"]> = (doc: IBBModel, op: Extract<Operation, { op: K }>) => [IBBModel, IOperationResult];
+type AddElementOperation = Extract<Operation, { op: "add_locator" | "add_mesh" | "add_mesh_primitive" }>;
+
+function applyAddElement(draft: ModelDraft, op: AddElementOperation): IOperationResult {
+  const parent = draft.parent(op.parent);
+  const uuid = draft.uuid(op.uuid);
+  const parentId = parent && isGroupRef(parent.node) ? parent.node.uuid : undefined;
+  const group = parentId === undefined ? undefined : draft.groups.byUuid.get(parentId);
+  // Reuse the standalone geometry builders with only the records they can edit.
+  const scope: IBBModel = {
+    ...draft.doc,
+    elements: [],
+    groups: group ? [group] : [],
+    outliner: group ? [groupRef(group.uuid)] : [],
+    animations: [],
+    texture_groups: [],
+    textures: draft.doc.textures,
+  };
+  if (op.op === "add_locator" && draft.locatorNamed(op.name)) {
+    throw new Error(`A locator named ${op.name} already exists; locator names must be unique.`);
+  }
+  const input = { ...op, uuid, parent: parentId };
+  const [next, result] = (() => {
+    switch (input.op) {
+      case "add_locator": return applyAddLocator(scope, input);
+      case "add_mesh": return MESH_HANDLERS.add_mesh(scope, input);
+      case "add_mesh_primitive": return MESH_HANDLERS.add_mesh_primitive(scope, input);
+    }
+  })();
+  draft.setElement(next.elements[0]);
+  draft.tree.insert(parent, uuid);
+  return result;
+}
+
+function applyMeshEdit(draft: ModelDraft, op: Extract<Operation, { op: "edit_mesh" | "map_mesh_uv" }>): IOperationResult {
+  const { uuid } = draft.resolve(op.target, ["element"]);
+  const scope: IBBModel = { ...draft.doc, groups: [], elements: [draft.elements.byUuid.get(uuid)!], outliner: [uuid] };
+  const [next, result] = op.op === "edit_mesh" ? MESH_HANDLERS.edit_mesh(scope, op) : MESH_HANDLERS.map_mesh_uv(scope, op);
+  draft.setElement(next.elements[0]);
+  return result;
+}
+
+function applyParticleEdit(draft: ModelDraft, op: Extract<Operation, { op: "set_particle_keyframe" | "remove_particle_keyframe" }>): IOperationResult {
+  const locator = op.op === "set_particle_keyframe" && op.locator !== undefined ? draft.locatorNamed(op.locator) : undefined;
+  if (op.op === "set_particle_keyframe" && op.locator !== undefined && !locator) {
+    throw new Error(`Locator ${op.locator} not found. Add it with add_locator first, or omit locator.`);
+  }
+  const animation = findAnimation(draft.doc, op.animation);
+  const effects = animation.animators[EFFECTS_ANIMATOR_KEY];
+  const animators: IAnimation["animators"] = {};
+  if (effects) animators[EFFECTS_ANIMATOR_KEY] = effects;
+  const scope: IBBModel = { ...draft.doc, elements: locator ? [locator] : [], animations: [{ ...animation, animators }] };
+  const [next, result] = op.op === "set_particle_keyframe" ? applySetParticleKeyframe(scope, op) : applyRemoveParticleKeyframe(scope, op);
+  draft.editAnimation(animation).animators[EFFECTS_ANIMATOR_KEY] = next.animations![0].animators[EFFECTS_ANIMATOR_KEY];
+  return result;
+}
+
+type Handler<K extends Operation["op"]> = (draft: ModelDraft, op: Extract<Operation, { op: K }>) => IOperationResult;
 
 const HANDLERS: { [K in Operation["op"]]: Handler<K> } = {
   add_group: applyAddGroup,
@@ -666,32 +1007,34 @@ const HANDLERS: { [K in Operation["op"]]: Handler<K> } = {
   set_keyframe: applySetKeyframe,
   remove_keyframe: applyRemoveKeyframe,
   set_model_properties: applySetModelProperties,
-  add_locator: applyAddLocator,
-  set_particle_keyframe: applySetParticleKeyframe,
-  remove_particle_keyframe: applyRemoveParticleKeyframe,
-  ...MESH_HANDLERS,
+  add_locator: applyAddElement,
+  set_particle_keyframe: applyParticleEdit,
+  remove_particle_keyframe: applyParticleEdit,
+  add_mesh: applyAddElement,
+  add_mesh_primitive: applyAddElement,
+  edit_mesh: applyMeshEdit,
+  map_mesh_uv: applyMeshEdit,
 };
 
 /**
- * Applies operations in order. If any operation throws, the whole batch fails
- * and the caller writes nothing.
+ * Applies operations in order without changing the input document.
  *
  * @throws Error naming the failing operation's position and reason.
  */
-export function applyOperations(doc: IBBModel, operations: readonly Operation[]): { doc: IBBModel; results: IOperationResult[] } {
-  return operations.reduce<{ doc: IBBModel; results: IOperationResult[] }>(
-    (state, operation, position) => {
-      try {
-        const handler = HANDLERS[operation.op] as Handler<typeof operation.op>;
-        const [next, result] = handler(state.doc, operation);
-        return { doc: next, results: [...state.results, result] };
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        throw new Error(`Operation ${position + 1} (${operation.op}) failed: ${reason}`);
-      }
-    },
-    { doc, results: [] },
-  );
+export function applyOperations(doc: IBBModel, operations: readonly Operation[]): { doc: IBBModel; results: IOperationResult[]; touchedUuids: ReadonlySet<string> } {
+  if (operations.length === 0) return { doc, results: [], touchedUuids: new Set() };
+  const draft = new ModelDraft(doc);
+  const results: IOperationResult[] = [];
+  operations.forEach((operation, position) => {
+    try {
+      const handler = HANDLERS[operation.op] as Handler<typeof operation.op>;
+      results.push(handler(draft, operation));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`Operation ${position + 1} (${operation.op}) failed: ${reason}`);
+    }
+  });
+  return { doc: draft.finish(), results, touchedUuids: draft.touchedUuids };
 }
 
 /**

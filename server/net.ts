@@ -322,7 +322,23 @@ export default function createNetServer (
   })
 
   const onConnection = (socket: Socket): void => {
-    let buffer = Buffer.alloc(0)
+    const chunks: Buffer[] = []
+    const empty = Buffer.alloc(0)
+    let head = 0
+    let queuedBytes = 0
+    let scannedChunk = 0
+    let scannedBytes = 0
+    let matched = 0
+    const headerDelimiter = Buffer.from('\r\n\r\n')
+    let pending: {
+      method: string
+      path: string
+      version: string
+      headers: Record<string, string>
+      answered: IAnsweredRequest
+      headerBytes: number
+      contentLength: number
+    } | undefined
     let socketEnded = false
     /** `processHttpRequests` is running; it reads bytes that arrive meanwhile once its request is answered. */
     let processing = false
@@ -349,12 +365,15 @@ export default function createNetServer (
 
     socket.on('data', (chunk: Buffer) => {
       if (socketEnded) return
-      buffer = Buffer.concat([buffer, chunk])
+      if (chunk.length > 0) {
+        chunks.push(chunk)
+        queuedBytes += chunk.length
+      }
       // One loop per connection: a request that arrives while another is still
       // being answered (HTTP pipelining) must wait, or a second loop would
       // answer it first and the responses would come out of order.
       if (processing) {
-        if (buffer.length > MAX_QUEUED_BYTES) socket.destroy()
+        if (queuedBytes + (pending?.headerBytes ?? 0) > MAX_QUEUED_BYTES) socket.destroy()
         return
       }
       processing = true
@@ -389,15 +408,59 @@ export default function createNetServer (
       socket.destroy()
     })
 
-    socket.on('close', () => {
-      // Clean up buffer when socket closes
-      buffer = Buffer.alloc(0)
-    })
+    function clearQueue (): void {
+      chunks.length = 0
+      queuedBytes = 0
+      head = 0
+      pending = undefined
+    }
+
+    socket.on('close', clearQueue)
+
+    function findHeaderEnd (): number {
+      for (; scannedChunk < chunks.length; scannedChunk++) {
+        for (const byte of chunks[scannedChunk]) {
+          scannedBytes++
+          if (byte === headerDelimiter[matched]) {
+            if (++matched === headerDelimiter.length) return scannedBytes - headerDelimiter.length
+          } else {
+            matched = byte === headerDelimiter[0] ? 1 : 0
+          }
+          if (scannedBytes >= MAX_HEADER_BYTES + headerDelimiter.length) return -1
+        }
+      }
+      return -1
+    }
+
+    function takeBytes (length: number): Buffer {
+      if (length === 0) return empty
+      const first = chunks[head]
+      const singleChunk = first.length >= length
+      const taken = singleChunk ? first.subarray(0, length) : Buffer.allocUnsafe(length)
+      let offset = 0
+      while (offset < length) {
+        const chunk = chunks[head]
+        const take = Math.min(chunk.length, length - offset)
+        if (!singleChunk) chunk.copy(taken, offset, 0, take)
+        if (take === chunk.length) chunks[head++] = empty
+        else chunks[head] = chunk.subarray(take)
+        offset += take
+      }
+      if (head === chunks.length) {
+        chunks.length = 0
+        head = 0
+      } else if (head >= 64 && head * 2 >= chunks.length) {
+        chunks.splice(0, head)
+        head = 0
+      }
+      queuedBytes -= length
+      return taken
+    }
 
     /** Answers `status` and closes the connection: the rest of the stream cannot be framed. */
     function refuseAndClose (status: number, reason: string): void {
       console.warn(`[MCP] Rejected request: ${reason}`)
-      buffer = Buffer.alloc(0)
+      clearQueue()
       sendResponse(
         socket,
         status,
@@ -418,44 +481,40 @@ export default function createNetServer (
           return
         }
 
-        // Look for end of HTTP headers; an endless header section must not grow the buffer forever
-        const headerEnd = buffer.indexOf('\r\n\r\n')
-        if (headerEnd > MAX_HEADER_BYTES || (headerEnd === -1 && buffer.length > MAX_HEADER_BYTES)) {
-          refuseAndClose(431, `Request header section exceeds ${MAX_HEADER_BYTES} bytes`)
-          return
-        }
-        if (headerEnd === -1) return
-
-        const headerSection = buffer.subarray(0, headerEnd).toString()
-        const lines = headerSection.split('\r\n')
-        const [method, path, version] = lines[0].split(' ')
-
-        // Parse headers
-        const headers: Record<string, string> = {}
-        for (let i = 1; i < lines.length; i++) {
-          const colonIdx = lines[i].indexOf(':')
-          if (colonIdx > 0) {
-            const key = lines[i].substring(0, colonIdx).trim().toLowerCase()
-            const value = lines[i].substring(colonIdx + 1).trim()
-            headers[key] = value
+        if (!pending) {
+          const headerEnd = findHeaderEnd()
+          if (headerEnd > MAX_HEADER_BYTES || (headerEnd === -1 && queuedBytes > MAX_HEADER_BYTES)) {
+            refuseAndClose(431, `Request header section exceeds ${MAX_HEADER_BYTES} bytes`)
+            return
           }
-        }
-        const answered: IAnsweredRequest = { connection: headers['connection'], head: method === 'HEAD' }
+          if (headerEnd === -1) return
 
-        // Calculate body boundaries; malformed framing closes the connection
-        const bodyStart = headerEnd + 4
-        const framing = readBodyLength(headers)
-        if ('status' in framing) {
-          refuseAndClose(framing.status, framing.reason)
-          return
-        }
-        const contentLength = framing.length
-        const requestEnd = bodyStart + contentLength
+          const headerBytes = headerEnd + headerDelimiter.length
+          const headerSection = takeBytes(headerBytes).subarray(0, headerEnd).toString()
+          const lines = headerSection.split('\r\n')
+          const [method, path, version] = lines[0].split(' ')
 
-        // Wait for complete request body
-        if (buffer.length < requestEnd) {
-          // A client that sent `Expect: 100-continue` may hold the body back
-          // until it gets this interim response (RFC 9110, section 10.1.1).
+          const headers: Record<string, string> = {}
+          for (let i = 1; i < lines.length; i++) {
+            const colonIdx = lines[i].indexOf(':')
+            if (colonIdx > 0) {
+              const key = lines[i].substring(0, colonIdx).trim().toLowerCase()
+              const value = lines[i].substring(colonIdx + 1).trim()
+              headers[key] = value
+            }
+          }
+          const framing = readBodyLength(headers)
+          if ('status' in framing) {
+            refuseAndClose(framing.status, framing.reason)
+            return
+          }
+          const answered: IAnsweredRequest = { connection: headers['connection'], head: method === 'HEAD' }
+          pending = { method, path, version, headers, answered, headerBytes, contentLength: framing.length }
+        }
+
+        const { method, path, version, headers, answered, contentLength } = pending
+        if (queuedBytes < contentLength) {
+          // A client sending Expect may withhold the body until it receives the interim response.
           if (!continueSent && version === 'HTTP/1.1' && headers['expect']?.toLowerCase() === '100-continue') {
             continueSent = true
             socket.write('HTTP/1.1 100 Continue\r\n\r\n')
@@ -463,9 +522,12 @@ export default function createNetServer (
           return
         }
 
-        const body = buffer.subarray(bodyStart, requestEnd).toString()
-        buffer = buffer.subarray(requestEnd)
+        const body = takeBytes(contentLength).toString()
+        pending = undefined
         continueSent = false
+        scannedChunk = head
+        scannedBytes = 0
+        matched = 0
 
         // Refuse requests another website could send through the user's browser
         // (cross-origin pages and DNS rebinding) before any routing happens.

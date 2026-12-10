@@ -478,6 +478,61 @@ describe("createNetServer HTTP framing", () => {
     expect(final).toContain('{"ready":true}');
   });
 
+  test("assembles a split header, a multi-megabyte UTF-8 body, and the next pipelined request", async () => {
+    const name = "net_test_fragments";
+    const text = "a".repeat(1_048_576) + "🦦" + "z".repeat(1_048_576);
+    createTool(name, {
+      description: "Checks that the complete UTF-8 payload arrived.",
+      parameters: z.object({ text: z.string() }),
+      execute: async (args) => args.text === text ? "complete" : "corrupted",
+    });
+    try {
+      const [server] = await start("127.0.0.1");
+      const port = portOf(server);
+      const session = await initialize(port);
+      const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 21, method: "tools/call", params: { name, arguments: { text } } }));
+      const connection = rawConnection(port);
+      connection.socket.setNoDelay(true);
+      const headers = [...mcpPost(port, session), "Expect: 100-continue", `Content-Length: ${body.length}`].join("\r\n");
+      connection.socket.write(headers + "\r");
+      await Bun.sleep(5);
+      connection.socket.write("\n\r");
+      await Bun.sleep(5);
+      connection.socket.write("\n");
+      await until(() => connection.received().length > 0);
+      expect(connection.received()).toBe("HTTP/1.1 100 Continue\r\n\r\n");
+
+      const split = body.indexOf(Buffer.from("🦦")) + 2;
+      for (const [start, end] of [[0, split], [split, body.length - 1]]) {
+        for (let offset = start; offset < end; offset += 64 * 1024) {
+          connection.socket.write(body.subarray(offset, Math.min(end, offset + 64 * 1024)));
+          await Bun.sleep(1);
+        }
+      }
+      const next = rawRequest(["GET /bb-mcp/health HTTP/1.1", `Host: localhost:${port}`, "Connection: close"]);
+      connection.socket.write(Buffer.concat([body.subarray(body.length - 1), Buffer.from(next)]));
+      await connection.closed;
+      const [call, health] = splitResponses(connection.received());
+      expect(JSON.parse(call?.body ?? "")).toMatchObject({ id: 21, result: { content: [{ type: "text", text: "complete" }] } });
+      expect(health?.status).toBe(200);
+    } finally {
+      removeTool(name);
+    }
+  });
+
+  test("rejects a declared body one byte over the HTTP limit without waiting for it", async () => {
+    const [server] = await start("127.0.0.1");
+    const port = portOf(server);
+    const connection = rawConnection(port);
+    connection.socket.write([
+      "POST /bb-mcp/ready HTTP/1.1",
+      `Host: localhost:${port}`,
+      `Content-Length: ${16 * 1024 * 1024 + 1}`,
+    ].join("\r\n") + "\r\n\r\n");
+    await connection.closed;
+    expect(splitResponses(connection.received())[0]?.status).toBe(413);
+  });
+
   test("refuses an endless header section with 431 and closes the connection", async () => {
     const [server] = await start("127.0.0.1");
     const port = portOf(server);

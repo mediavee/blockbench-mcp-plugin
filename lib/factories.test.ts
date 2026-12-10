@@ -130,6 +130,20 @@ describe.each<RegistrationMode>(["initial", "session"])("%s registration", (mode
     expect(progress).toHaveBeenCalledTimes(2);
   });
 
+  test("reuses the published schema across lists and new sessions", async () => {
+    const schema = mock(() => z.string());
+    createTool("cached_input", { description: "Cached input.", parameters: z.object({ value: z.lazy(schema) }), execute: async () => "done" });
+    const first = await connectClient(mode);
+    const listed = await first.listTools();
+    expect(listed.tools[0]?.inputSchema).toMatchObject({ properties: { value: { type: "string" } } });
+    const conversions = schema.mock.calls.length;
+    expect(conversions).toBeGreaterThan(0);
+    const second = await connectClient("session");
+    expect(await first.listTools()).toEqual(listed);
+    expect(await second.listTools()).toEqual(listed);
+    expect(schema).toHaveBeenCalledTimes(conversions);
+  });
+
   test("preserves keyword-named properties and literal default data in published schemas", async () => {
     const literal = { definitions: { items: ["keep", "these"] }, additionalItems: 5, $ref: "#/definitions/literal" };
     const parameters = z.object({
