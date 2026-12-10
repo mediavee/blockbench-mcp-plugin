@@ -1,4 +1,4 @@
-import { Matrix4, Mesh, SkinnedMesh, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from "three";
+import { Bone, Matrix4, Mesh, SkinnedMesh, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from "three";
 
 /**
  * The single bone that drives every vertex of `mesh`, or undefined when the mesh is truly
@@ -7,17 +7,22 @@ import { Matrix4, Mesh, SkinnedMesh, type BufferAttribute, type InterleavedBuffe
 export function rigidBoneIndex(skinIndex: ArrayLike<number>, skinWeight: ArrayLike<number>, itemSize: number): number | undefined {
   const vertexCount = Math.floor(skinIndex.length / itemSize);
   if (vertexCount === 0) return undefined;
-  const dominant = (vertex: number): number | undefined => {
-    const offsets = Array.from({ length: itemSize }, (_, slot) => vertex * itemSize + slot);
-    const weighted = offsets.filter((offset) => (skinWeight[offset] ?? 0) > 1e-6);
-    if (weighted.length !== 1) return undefined;
-    const offset = weighted[0] ?? 0;
-    return Math.abs((skinWeight[offset] ?? 0) - 1) < 1e-4 ? skinIndex[offset] : undefined;
-  };
-  const first = dominant(0);
-  if (first === undefined) return undefined;
-  const indices = Array.from({ length: vertexCount }, (_, vertex) => vertex);
-  return indices.every((vertex) => dominant(vertex) === first) ? first : undefined;
+  let firstBone: number | undefined;
+
+  for (let v = 0; v < vertexCount; v++) {
+    const base = v * itemSize;
+    let dominant: number | undefined;
+    for (let slot = 0; slot < itemSize; slot++) {
+      const weight = skinWeight[base + slot] ?? 0;
+      if (weight <= 1e-6) continue;
+      if (dominant !== undefined || Math.abs(weight - 1) >= 1e-4) return undefined;
+      dominant = skinIndex[base + slot];
+    }
+    if (dominant === undefined) return undefined;
+    if (firstBone === undefined) firstBone = dominant;
+    else if (dominant !== firstBone) return undefined;
+  }
+  return firstBone;
 }
 
 type SkinAttribute = BufferAttribute | InterleavedBufferAttribute;
@@ -30,18 +35,29 @@ export interface IDrawGroup {
 }
 
 /**
- * Merges back-to-back draw groups that use the same material.
+ * Merges back-to-back draw groups that use the same material in O(G) time.
  *
  * Blockbench cubes are built with one group per face, so a cube whose six faces share a texture
  * costs six draw calls. Merging contiguous same-material ranges draws it once, with identical output.
  */
 export function mergeDrawGroups(groups: readonly IDrawGroup[]): IDrawGroup[] {
-  return groups.reduce<IDrawGroup[]>((merged, group) => {
-    const last = merged.at(-1);
-    const contiguous = last !== undefined && last.materialIndex === group.materialIndex && last.start + last.count === group.start;
-    if (!contiguous) return [...merged, { ...group }];
-    return [...merged.slice(0, -1), { ...last, count: last.count + group.count }];
-  }, []);
+  const merged: IDrawGroup[] = [];
+  for (let i = 0; i < groups.length; i++) {
+    const group = groups[i]!;
+    const last = merged.length > 0 ? merged[merged.length - 1] : undefined;
+    if (last !== undefined && last.materialIndex === group.materialIndex && last.start + last.count === group.start) {
+      last.count += group.count;
+    } else {
+      merged.push({ start: group.start, count: group.count, materialIndex: group.materialIndex });
+    }
+  }
+  return merged;
+}
+
+/** Finds the owning group bone name for an element bone (skipping `three-blockbench`'s `__pivot` wrapper). */
+function resolveGroupBone(bone: Bone): Bone {
+  if (bone.name.endsWith("__pivot") && bone.parent instanceof Bone) return bone.parent;
+  return bone;
 }
 
 /**
@@ -53,9 +69,8 @@ export function mergeDrawGroups(groups: readonly IDrawGroup[]): IDrawGroup[] {
  * mesh is equivalent to a plain mesh under its bone with geometry moved into bone space
  * (`boneInverse × bindMatrix`), which the scene graph animates for free.
  *
- * Assumes each SkinnedMesh's world matrix still equals its bind-time matrix (the loader's
- * default "attached" bind mode with a static model root). Meshes with real blended weights are
- * left untouched.
+ * Preserves element UUID/name and owning bone metadata on `mesh.userData` (`elementUuid`,
+ * `elementName`, `boneName`, `boneUuid`) so `focus` and `isolate` can target any cube, mesh, or group.
  *
  * @returns how many meshes were converted.
  */
@@ -66,16 +81,35 @@ export function unskinRigidMeshes(root: Object3D): number {
     if (object instanceof SkinnedMesh) skinned.push(object);
   });
 
-  return skinned.filter((mesh) => {
+  let converted = 0;
+  for (const mesh of skinned) {
+    const elementUuid = typeof mesh.userData.blockbenchUUID === "string" ? mesh.userData.blockbenchUUID : undefined;
     const skinIndex = mesh.geometry.getAttribute("skinIndex") as SkinAttribute | undefined;
     const skinWeight = mesh.geometry.getAttribute("skinWeight") as SkinAttribute | undefined;
-    if (skinIndex === undefined || skinWeight === undefined || mesh.parent === null) return false;
-    const indexArray = Array.from({ length: skinIndex.count * skinIndex.itemSize }, (_, i) => skinIndex.getComponent(Math.floor(i / skinIndex.itemSize), i % skinIndex.itemSize));
-    const weightArray = Array.from({ length: skinWeight.count * skinWeight.itemSize }, (_, i) => skinWeight.getComponent(Math.floor(i / skinWeight.itemSize), i % skinWeight.itemSize));
-    const boneIndex = rigidBoneIndex(indexArray, weightArray, skinIndex.itemSize);
+    if (skinIndex === undefined || skinWeight === undefined || mesh.parent === null) {
+      mesh.userData = { ...mesh.userData, elementUuid, elementName: mesh.name };
+      continue;
+    }
+
+    const total = skinIndex.count * skinIndex.itemSize;
+    const itemSize = skinIndex.itemSize;
+    const indexArray = new Float32Array(total);
+    const weightArray = new Float32Array(total);
+    for (let v = 0; v < skinIndex.count; v++) {
+      const base = v * itemSize;
+      for (let s = 0; s < itemSize; s++) {
+        indexArray[base + s] = skinIndex.getComponent(v, s);
+        weightArray[base + s] = skinWeight.getComponent(v, s);
+      }
+    }
+
+    const boneIndex = rigidBoneIndex(indexArray, weightArray, itemSize);
     const bone = boneIndex === undefined ? undefined : mesh.skeleton.bones[boneIndex];
     const boneInverse = boneIndex === undefined ? undefined : mesh.skeleton.boneInverses[boneIndex];
-    if (bone === undefined || boneInverse === undefined) return false;
+    if (bone === undefined || boneInverse === undefined) {
+      mesh.userData = { ...mesh.userData, elementUuid, elementName: mesh.name };
+      continue;
+    }
 
     const toBoneSpace = new Matrix4().multiplyMatrices(boneInverse, mesh.bindMatrix);
     const geometry = mesh.geometry.clone();
@@ -84,11 +118,20 @@ export function unskinRigidMeshes(root: Object3D): number {
     geometry.applyMatrix4(toBoneSpace);
     const groups = mergeDrawGroups(geometry.groups);
     geometry.clearGroups();
-    groups.forEach((group) => geometry.addGroup(group.start, group.count, group.materialIndex));
+    for (const group of groups) {
+      geometry.addGroup(group.start, group.count, group.materialIndex);
+    }
 
+    const groupBone = resolveGroupBone(bone);
     const replacement = new Mesh(geometry, mesh.material);
     replacement.name = mesh.name;
-    replacement.userData = { ...mesh.userData };
+    replacement.userData = {
+      ...mesh.userData,
+      elementUuid: elementUuid ?? mesh.userData.elementUuid,
+      elementName: mesh.name,
+      boneName: groupBone.name,
+      boneUuid: typeof groupBone.userData.blockbenchUUID === "string" ? groupBone.userData.blockbenchUUID : undefined,
+    };
     replacement.castShadow = mesh.castShadow;
     replacement.receiveShadow = mesh.receiveShadow;
     replacement.renderOrder = mesh.renderOrder;
@@ -96,6 +139,7 @@ export function unskinRigidMeshes(root: Object3D): number {
     bone.add(replacement);
     mesh.parent.remove(mesh);
     mesh.geometry.dispose();
-    return true;
-  }).length;
+    converted += 1;
+  }
+  return converted;
 }

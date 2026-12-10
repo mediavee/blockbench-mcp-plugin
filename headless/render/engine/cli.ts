@@ -1,19 +1,30 @@
 /**
  * CLI for the still-frame renderer, run under Node 23.6+ (Bun cannot load Dawn's `dawn.node`).
  * The headless MCP server bundles this file and keeps it running with `--serve`, sending one render
- * per line, so the GPU device, its compiled pipelines and the environment map outlive each render.
+ * (or structured multi-shot batch) per line, so the GPU device, compiled pipelines, environment map,
+ * and a 3-slot LRU model cache outlive each request.
  *
  * ```sh
  * node cli.mjs model.bbmodel -o out.png --preset showcase --view iso
- * node cli.mjs --serve   # stdin: {"id":1,"args":["model.bbmodel","-o","out.png"]} per line
+ * node cli.mjs --serve   # stdin: {"id":1,"args":[...]} or {"id":2,"kind":"batch",...} per line
  * ```
  */
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 
 import { createGpu, type IGpu } from "./gpu";
-import { CAMERA_VIEWS, mergeOptions, PRESETS, resolveOptions, type RenderOptions, type RenderOptionsInput } from "./options";
-import { render } from "./render";
+import {
+  CAMERA_VIEWS,
+  GROUND_MODES,
+  ISOLATE_MODES,
+  mergeOptions,
+  PRESETS,
+  RENDER_MODES,
+  resolveOptions,
+  type RenderOptions,
+  type RenderOptionsInput,
+} from "./options";
+import { ModelCache, render, renderBatch, type IBatchRenderRequest } from "./render";
 
 const HELP = `Headless WebGPU renders of Blockbench .bbmodel files, as PNG stills.
 
@@ -31,6 +42,9 @@ Options:
       --tone-mapping <name>  agx | aces | neutral | linear | none
       --exposure <n>         Default 1
       --texture-filter <m>   auto | nearest | smooth
+      --mode <name>          ${RENDER_MODES.join(" | ")}
+      --focus <target>       Group or element name/UUID to frame tightly
+      --isolate <mode>       ${ISOLATE_MODES.join(" | ")}
       --view <name>          ${Object.keys(CAMERA_VIEWS).join(" | ")}
       --azimuth <deg>        Degrees around the model (0 = front)
       --elevation <deg>      Degrees above the horizon
@@ -40,13 +54,13 @@ Options:
       --fit <mode>           auto | box | sphere
       --lighting <name>      studio | outdoor | flat | game
       --no-shadows           Disable shadow maps
-      --ground <mode>        shadow | solid | none
+      --ground <mode>        ${GROUND_MODES.join(" | ")}
       --ground-color <hex>   Solid ground color
       --clip <name|index>    Animation clip to pose
       --start <sec>          Clip time to render
   -q, --quiet                Only print errors
       --serve                Render requests read from stdin, one JSON line each:
-                             {"id": 1, "args": [<the arguments above>]}; answers
+                             {"id": 1, "args": [...]} or {"id": 2, "kind": "batch", ...}; answers
                              {"id": 1, "ok": true, "ms": 120, "log": "..."} or
                              {"id": 1, "ok": false, "error": "...", "log": "..."}
       --help                 Show this help
@@ -66,6 +80,9 @@ const OPTIONS = {
   "tone-mapping": { type: "string" },
   exposure: { type: "string" },
   "texture-filter": { type: "string" },
+  mode: { type: "string" },
+  focus: { type: "string" },
+  isolate: { type: "string" },
   view: { type: "string" },
   azimuth: { type: "string" },
   elevation: { type: "string" },
@@ -100,6 +117,9 @@ function parseRenderArgs(args: string[]) {
       toneMapping: values["tone-mapping"],
       exposure: num(values.exposure),
       textureFilter: values["texture-filter"],
+      mode: values.mode,
+      focus: values.focus,
+      isolate: values.isolate,
       camera: {
         view: values.view,
         azimuth: num(values.azimuth),
@@ -119,29 +139,51 @@ function parseRenderArgs(args: string[]) {
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+type ServeRequest =
+  | ({ id: unknown; kind: "batch" } & IBatchRenderRequest)
+  | { id: unknown; kind?: undefined; args: string[]; modelKey?: string };
+
 /**
- * Answers render requests from stdin until it closes, one at a time, on one GPU. A failed render
- * answers with its error and leaves the process serving; the caller restarts a process that dies.
+ * Answers render requests from stdin until it closes, one at a time, on one GPU with a 3-slot LRU
+ * model cache. A failed render answers with its error and leaves the process serving.
  */
 async function serve(): Promise<void> {
   let gpu: IGpu | undefined;
+  const modelCache = new ModelCache(3);
   const lines = createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY });
-  for await (const line of lines) {
-    if (line.trim() === "") continue;
-    let id: unknown = null;
-    const log: string[] = [];
-    const startedAt = performance.now();
-    try {
-      const request = JSON.parse(line) as { id: unknown; args: string[] };
-      id = request.id;
-      gpu ??= await createGpu();
-      await render(parseRenderArgs(request.args).options(), { warn: (text) => log.push(`warning: ${text}`) }, gpu);
-      process.stdout.write(`${JSON.stringify({ id, ok: true, ms: Math.round(performance.now() - startedAt), log: log.join("\n") })}\n`);
-    } catch (error) {
-      process.stdout.write(`${JSON.stringify({ id, ok: false, error: message(error), log: log.join("\n") })}\n`);
+  try {
+    for await (const line of lines) {
+      if (line.trim() === "") continue;
+      let id: unknown = null;
+      const log: string[] = [];
+      const startedAt = performance.now();
+      try {
+        const request = JSON.parse(line) as ServeRequest;
+        id = request.id;
+        gpu ??= await createGpu();
+        if (request.kind === "batch") {
+          const result = await renderBatch(request, { warn: (text) => log.push(`warning: ${text}`) }, gpu, modelCache);
+          process.stdout.write(
+            `${JSON.stringify({ id, ok: true, ms: Math.round(performance.now() - startedAt), log: log.join("\n"), result })}\n`,
+          );
+        } else {
+          await render(
+            parseRenderArgs(request.args).options(),
+            { warn: (text) => log.push(`warning: ${text}`) },
+            gpu,
+            modelCache,
+            request.modelKey,
+          );
+          process.stdout.write(`${JSON.stringify({ id, ok: true, ms: Math.round(performance.now() - startedAt), log: log.join("\n") })}\n`);
+        }
+      } catch (error) {
+        process.stdout.write(`${JSON.stringify({ id, ok: false, error: message(error), log: log.join("\n") })}\n`);
+      }
     }
+  } finally {
+    modelCache.dispose();
+    await gpu?.dispose();
   }
-  await gpu?.dispose();
 }
 
 async function main(): Promise<void> {

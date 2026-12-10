@@ -6,7 +6,7 @@ import { Mesh, MeshBasicNodeMaterial, MeshStandardMaterial, type Material, type 
  * blended by the squared normal for slanted faces. The game multiplies it into sRGB texels, so it
  * is raised to 2.2 here, where colours are linear, to darken as much on screen.
  */
-function shadeNode() {
+export function minecraftShadeNode() {
   const n = normalWorld;
   const shade = min(n.x.mul(n.x).mul(0.6).add(n.y.mul(n.y).mul(n.y.add(3).div(4))).add(n.z.mul(n.z).mul(0.8)), float(1));
   return pow(shade, float(2.2));
@@ -24,7 +24,7 @@ function shaded(material: Material): Material {
   });
   // A glowing part keeps full brightness in game, as it does here.
   if (material.emissiveIntensity <= 0 || material.emissive.getHex() === 0) {
-    const shade = shadeNode();
+    const shade = minecraftShadeNode();
     basic.colorNode = materialColor.mul(vec4(shade, shade, shade, 1));
   }
   return basic;
@@ -34,18 +34,35 @@ function shaded(material: Material): Material {
  * Swaps the model's lit materials for unlit ones shaded per face as the game does, so a preview
  * shows the texture's own colours under in-game shading rather than a studio rig's.
  *
- * @returns A function that frees the materials it created; the originals stay with the model.
+ * Saves every mesh's original material and restores it in the returned `dispose()` callback so
+ * cached models remain pristine across renders.
  */
 export function applyGameShade(root: Object3D): () => void {
+  const originals = new Map<Mesh, Material | Material[]>();
+  const converted = new Map<Material, Material>();
   const created: Material[] = [];
+
   const swap = (material: Material): Material => {
+    const cached = converted.get(material);
+    if (cached !== undefined) return cached;
     const next = shaded(material);
+    converted.set(material, next);
     if (next !== material) created.push(next);
     return next;
   };
+
   root.traverse((object) => {
     if (!(object instanceof Mesh)) return;
+    originals.set(object, object.material);
     object.material = Array.isArray(object.material) ? object.material.map(swap) : swap(object.material);
   });
-  return () => created.forEach((material) => material.dispose());
+
+  return () => {
+    for (const [mesh, original] of originals) {
+      mesh.material = original;
+    }
+    for (const material of created) {
+      material.dispose();
+    }
+  };
 }
