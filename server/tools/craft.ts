@@ -567,7 +567,7 @@ export function registerCraftTools(): void {
         const existingPbrMaps =
           existingPbrGroup
             ? (Texture.all ?? []).filter(
-                (t) => t.group === existingPbrGroup.uuid && (t.pbr_channel === "normal" || t.pbr_channel === "mer"),
+                (t) => t.group === existingPbrGroup.uuid && (t.pbr_channel === "normal" || t.pbr_channel === "mer" || t.pbr_channel === "height"),
               )
             : [];
 
@@ -667,9 +667,23 @@ export function registerCraftTools(): void {
               const existing = existingPbrMaps.find((t) => t.pbr_channel === channel);
               if (existing) {
                 existing.fromDataURL(url);
+                if (layoutResult) {
+                  if ("uv_width" in existing) (existing as unknown as { uv_width: number }).uv_width = uvSize.width;
+                  if ("uv_height" in existing) (existing as unknown as { uv_height: number }).uv_height = uvSize.height;
+                }
                 return;
               }
-              const created = new Texture({ name: `${stem}_${channel}.png`, width, height, group: group.uuid, pbr_channel: channel });
+              const created = new Texture({
+                name: `${stem}_${channel}.png`,
+                width,
+                height,
+                group: group.uuid,
+                pbr_channel: channel,
+              });
+              if (layoutResult) {
+                if ("uv_width" in created) (created as unknown as { uv_width: number }).uv_width = uvSize.width;
+                if ("uv_height" in created) (created as unknown as { uv_height: number }).uv_height = uvSize.height;
+              }
               created.fromDataURL(url);
               created.add(false);
               trackedTextures.push(created);

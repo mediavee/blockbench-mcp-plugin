@@ -98,6 +98,26 @@ describe("geometry gates catch planted defects", () => {
     expect(violations(sameGroup, "interpenetration")).toEqual([]);
   });
 
+  test("interpenetration allows direct parent-child inflate clothing seams at the joint pivot while still catching deep collisions", () => {
+    const humanoid = edit(emptyModel("bedrock", "bandit", false, { width: 64, height: 64 }), [
+      { op: "add_group", name: "body", origin: [0, 12, 0] },
+      { op: "add_cube", name: "torso", from: [-4, 12, -2], to: [4, 24, 2], parent: "body" },
+      { op: "add_cube", name: "jacket", from: [-4, 12, -2], to: [4, 24, 2], inflate: 0.35, parent: "body" },
+      { op: "add_group", name: "arm_l", origin: [4, 22, 0], parent: "body" },
+      { op: "add_cube", name: "upper_arm_l", from: [4, 18, -2], to: [8, 24, 2], parent: "arm_l" },
+      { op: "add_cube", name: "sleeve_l", from: [4, 18, -2], to: [8, 24, 2], inflate: 0.35, parent: "arm_l" },
+      { op: "add_group", name: "forearm_l", origin: [6, 18, 0], parent: "arm_l" },
+      { op: "add_cube", name: "lower_arm_l", from: [4, 12, -2], to: [8, 18, 2], parent: "forearm_l" },
+      { op: "add_cube", name: "cuff_l", from: [4, 12, -2], to: [8, 18, 2], inflate: 0.35, parent: "forearm_l" },
+    ]);
+    // jacket (inflate 0.35) + sleeve_l (inflate 0.35) overlap by 0.70u at the shoulder seam: clean pass!
+    expect(violations(humanoid, "interpenetration")).toEqual([]);
+
+    // Non-adjacent group collision (forearm_l shoved into torso, not its direct parent) MUST still fail.
+    const badCollision = edit(humanoid, [{ op: "update_node", target: "lower_arm_l", from: [0, 14, -2], to: [4, 20, 2] }]);
+    expect(violations(badCollision, "interpenetration").some((v) => v.targets.toSorted().join(",") === "lower_arm_l,torso")).toBe(true);
+  });
+
   test("broken mirror, bidirectional orphan right, and mismatched group pivot", () => {
     const doc = edit(creatureModel(), [{ op: "update_node", target: "leg_front_l_cube", from: [2.5, 0, -5], to: [4.5, 6, -3] }]);
     expect(violations(doc, "mirror")[0]?.targets).toEqual(["leg_front_l_cube", "leg_front_r_cube"]);
@@ -333,6 +353,37 @@ describe("animation gates", () => {
     ]);
     const gate = runAnimationGates(doc).results.find((r) => r.id === "animated_interpenetration")!;
     expect(gate.violations.some((v) => v.targets.toSorted().join(",") === "skull,torso")).toBe(true);
+  });
+
+  test("animated_interpenetration allows natural 90-degree direct parent-child elbow and knee bends around joint pivots", () => {
+    const doc = edit(emptyModel("bedrock", "bandit_rig", false, { width: 64, height: 64 }), [
+      { op: "add_group", name: "body", origin: [0, 12, 0] },
+      { op: "add_cube", name: "torso", from: [-4, 12, -2], to: [4, 24, 2], parent: "body" },
+      { op: "add_group", name: "arm_l", origin: [4, 22, 0], parent: "body" },
+      { op: "add_cube", name: "upper_arm_l", from: [4, 18, -2], to: [8, 24, 2], parent: "arm_l" },
+      { op: "add_cube", name: "sleeve_l", from: [4, 18, -2], to: [8, 24, 2], inflate: 0.35, parent: "arm_l" },
+      { op: "add_group", name: "forearm_l", origin: [6, 18, 0], parent: "arm_l" },
+      { op: "add_cube", name: "lower_arm_l", from: [4, 12, -2], to: [8, 18, 2], parent: "forearm_l" },
+      { op: "add_cube", name: "cuff_l", from: [4, 12, -2], to: [8, 18, 2], inflate: 0.35, parent: "forearm_l" },
+      { op: "add_group", name: "leg_l", origin: [2, 12, 0], parent: "body" },
+      { op: "add_cube", name: "thigh_l", from: [0, 6, -2], to: [4, 12, 2], parent: "leg_l" },
+      { op: "add_group", name: "shin_l", origin: [2, 6, 0], parent: "leg_l" },
+      { op: "add_cube", name: "calf_l", from: [0, 0, -2], to: [4, 6, 2], parent: "shin_l" },
+      { op: "add_animation", name: "animation.bandit.sit", length: 1, loop: "loop" },
+      // Natural 85° hip flexion, 85° knee bend, and 90° elbow bend around clean joint pivots.
+      { op: "set_keyframe", animation: "animation.bandit.sit", bone: "leg_l", channel: "rotation", time: 0, value: [-85, 0, 0] },
+      { op: "set_keyframe", animation: "animation.bandit.sit", bone: "shin_l", channel: "rotation", time: 0, value: [85, 0, 0] },
+      { op: "set_keyframe", animation: "animation.bandit.sit", bone: "forearm_l", channel: "rotation", time: 0, value: [-90, 0, 0] },
+    ]);
+    const gate = runAnimationGates(doc).results.find((r) => r.id === "animated_interpenetration")!;
+    expect(gate.violations).toEqual([]);
+
+    // Swinging arm_l 90° sideways directly through torso MUST still be caught (> 2.2u penetration).
+    const badSwing = edit(doc, [
+      { op: "set_keyframe", animation: "animation.bandit.sit", bone: "arm_l", channel: "rotation", time: 0.5, value: [0, 0, -90] },
+    ]);
+    const badGate = runAnimationGates(badSwing).results.find((r) => r.id === "animated_interpenetration")!;
+    expect(badGate.violations.length).toBeGreaterThan(0);
   });
 
   test("Molang-driven animation is evaluated by animation gates", () => {

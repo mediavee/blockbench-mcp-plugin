@@ -213,4 +213,42 @@ describe("bbmodel_review MCP tool", () => {
     const review = reviewModel(doc);
     expect(review.score).toBeGreaterThanOrEqual(0);
   });
+
+  test("excludes auxiliary PBR normal/MER maps from color palette and UV atlas utilization metrics", () => {
+    const base = craftedCreature();
+    const baselineReview = reviewModel(base);
+
+    const flatNormal = makePngDataUrl(32, 32, () => [128, 128, 255, 255]);
+    const flatMer = makePngDataUrl(32, 32, () => [0, 0, 200, 255]);
+    const withPbr: IBBModel = {
+      ...base,
+      textures: [
+        { ...base.textures[0]!, pbr_channel: "color" },
+        {
+          uuid: crypto.randomUUID(),
+          name: "fur_atlas_normal.png",
+          source: flatNormal,
+          width: 32,
+          height: 32,
+          pbr_channel: "normal",
+        },
+        {
+          uuid: crypto.randomUUID(),
+          name: "fur_atlas_mer.png",
+          source: flatMer,
+          width: 32,
+          height: 32,
+          pbr_channel: "mer",
+        },
+      ],
+    };
+
+    const pbrReview = reviewModel(withPbr);
+    expect(pbrReview.texture_craft.texture_count).toBe(1);
+    expect(pbrReview.texture_craft.decoded_count).toBe(1);
+    expect(pbrReview.texture_craft.uv_atlas_utilization).toBe(baselineReview.texture_craft.uv_atlas_utilization);
+    expect(pbrReview.texture_craft.unique_colors).toBe(baselineReview.texture_craft.unique_colors);
+    expect(pbrReview.texture_craft.luminance_range).toBe(baselineReview.texture_craft.luminance_range);
+    expect(pbrReview.score).toBe(baselineReview.score);
+  });
 });

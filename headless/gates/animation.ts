@@ -15,8 +15,9 @@
 
 import type { IAnimation, IBBModel, IElement } from "../document/schema";
 import { ancestorsOf, descendantsOf, directElementsOf, type IModelIndex, indexModel, nodeName } from "../document/tree";
-import { type IAabb, overlapPerAxis, REST_POSE, round, roundVec } from "../geometry/bounds";
-import { elementObbs, type IObb, obbDistance, obbPenetrationDepth, sapPairs } from "../geometry/obb";
+import { groupTransforms, type IAabb, overlapPerAxis, REST_POSE, round, roundVec } from "../geometry/bounds";
+import { apply, type IAffine } from "../geometry/math";
+import { elementObbs, type IObb, obbDistance, obbPenetrationDepth, pointToObbDistance, sapPairs } from "../geometry/obb";
 import {
   compileAnimation,
   emptySamplingNotes,
@@ -26,7 +27,14 @@ import {
   sampleCompiledPose,
   sampleTimes,
 } from "../geometry/pose";
-import { isNodeActive } from "./geometry";
+import {
+  coreMinExtent,
+  directParentChildGroup,
+  elementInflate,
+  isNodeActive,
+  JOINT_PIVOT_RADIUS,
+  MAX_CLOTHING_INFLATE_ALLOWANCE,
+} from "./geometry";
 import { gateResult, type IGateResult, type IGateViolation, skippedGate } from "./types";
 
 /** Tunable thresholds for animation gates. */
@@ -274,11 +282,13 @@ export function runAnimationGates(doc: IBBModel, options: Partial<IAnimationGate
   // Element direct parent group lookup + rest-pose inter-group penetration baselines.
   const elemGroup = new Map<string, string | null>();
   const elemName = new Map<string, string>();
+  const elemInflate = new Map<string, number>();
   const restEntries: { uuid: string; obb: IObb; aabb: IAabb; group: string | null }[] = [];
   for (const [uuid, obb] of restObbs) {
     const group = ancestorsOf(index, uuid)[0] ?? null;
     elemGroup.set(uuid, group);
     elemName.set(uuid, nodeName(index, uuid));
+    elemInflate.set(uuid, elementInflate(index.elements.get(uuid)));
     restEntries.push({ uuid, obb, aabb: obb.aabb, group });
   }
   const restInterpen = new Map<string, number>();
@@ -335,19 +345,46 @@ export function runAnimationGates(doc: IBBModel, options: Partial<IAnimationGate
 
         // 3) Animated inter-group OBB interpenetration.
         if (hasMultipleGroups) {
-          const frameEntries: { uuid: string; obb: IObb; aabb: IAabb; group: string | null }[] = [];
+          const frameEntries: { uuid: string; obb: IObb; aabb: IAabb; group: string | null; inflate: number }[] = [];
           for (const [uuid, obb] of obbs) {
-            frameEntries.push({ uuid, obb, aabb: obb.aabb, group: elemGroup.get(uuid) ?? null });
+            frameEntries.push({
+              uuid,
+              obb,
+              aabb: obb.aabb,
+              group: elemGroup.get(uuid) ?? null,
+              inflate: elemInflate.get(uuid) ?? 0,
+            });
           }
+          let frameTransforms: ((uuid: string | null) => IAffine) | undefined;
           for (const [i, j] of sapPairs(frameEntries, 0)) {
             const a = frameEntries[i]!;
             const b = frameEntries[j]!;
             if (a.group === b.group) continue;
             const depth = obbPenetrationDepth(a.obb, b.obb);
-            if (depth <= settings.interpenetrationDepth) continue;
+            const coreDepth = depth - Math.min(a.inflate + b.inflate, MAX_CLOTHING_INFLATE_ALLOWANCE);
+            if (coreDepth <= settings.interpenetrationDepth) continue;
             const key = pairKey(a.uuid, b.uuid);
             const restDepth = restInterpen.get(key) ?? 0;
             if (depth <= restDepth + 0.15) continue;
+
+            // Allow natural rotational joint overlap at direct parent-child hinges (elbows, knees, hips, shoulders)
+            // when the child bone rotates around its joint pivot rather than translating into the parent.
+            const joint = directParentChildGroup(index, a.group, b.group);
+            if (joint) {
+              const pos = pose.get(joint.childGroup)?.position;
+              const posMag = pos ? Math.hypot(pos[0], pos[1], pos[2]) : 0;
+              if (posMag <= 0.5) {
+                frameTransforms ??= groupTransforms(index, pose);
+                const childOrigin = index.groups.get(joint.childGroup)?.origin ?? [0, 0, 0];
+                const pivotWorld = apply(frameTransforms(joint.parentGroup), childOrigin);
+                if (pointToObbDistance(pivotWorld, a.obb) <= JOINT_PIVOT_RADIUS && pointToObbDistance(pivotWorld, b.obb) <= JOINT_PIVOT_RADIUS) {
+                  const minCore = Math.min(coreMinExtent(a.obb, a.inflate), coreMinExtent(b.obb, b.inflate));
+                  const maxJointBend = Math.max(settings.interpenetrationDepth, Math.min(2.2, 0.55 * minCore));
+                  if (coreDepth <= maxJointBend) continue;
+                }
+              }
+            }
+
             const prev = worstInterpen.get(key);
             if (!prev || depth > prev.depth) {
               worstInterpen.set(key, { aUuid: a.uuid, bUuid: b.uuid, depth, restDepth, time });
