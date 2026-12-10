@@ -12,220 +12,38 @@
  */
 
 import { z } from "zod";
-import { decodePng, encodePng } from "@/lib/png-codec";
+import { encodePng } from "@/lib/png-codec";
 import { buildScene, derivePbrMaps, type ICubeGeometry, type IPaintScene, type IRgbaBuffer, obbOf, PALETTE_ALIASES, paintLayerSchema, paintTexture, paletteSpecSchema, PATTERN_KINDS, RECIPES } from "@/lib/texturing";
-import { type ILayoutUvOptions, type ILayoutUvResult, layoutUv, type IPackCube, type IPackMesh } from "@/lib/uv-packer";
 import { webAppField } from "../app/web-link";
-import { decodePngDataUrl, pngDataUrl } from "../document/png";
-import { CUBE_FACES, type IBBModel, type ICube, isCube, isMesh, type ITexture, type Vec3 } from "../document/schema";
+import { pngDataUrl } from "../document/png";
+import { CUBE_FACES, type IBBModel, isCube, isMesh, type Vec3 } from "../document/schema";
 import { ancestorsOf, indexModel, type IModelIndex } from "../document/tree";
 import { elementLocalPoints, groupTransforms } from "../geometry/bounds";
 import { aboutPivot, compose } from "../geometry/math";
 import { enforceFormat } from "../edit/format-guard";
-import { applyOperations, operationSchema, refreshBoxUv, resolveTexture, stampAiUsage } from "../edit/operations";
+import { applyOperations, operationSchema, refreshBoxUv, stampAiUsage } from "../edit/operations";
+import {
+  applyLayoutUvOp,
+  type IModelLayout,
+  layoutModelUv,
+  layoutOptions,
+  layoutParams,
+  layoutSummary,
+  layoutUvOp,
+  type LayoutUvOp,
+  paintLayoutParams,
+  pickTexture,
+  readTextureImage,
+  usesTexture,
+  uvSizeOf,
+} from "../edit/uv-operations";
 import { defineTool, fileParam, type IHeadlessContext, type IRegistrableTool, revisionParam } from "../tool";
 
-/** Formats with `box_uv_float_size` (kept in step with `FLOAT_BOX_UV_FORMATS` in edit/operations.ts). */
-const FLOAT_BOX_UV_FORMATS: ReadonlySet<string> = new Set(["modded_entity"]);
+export { applyLayoutUvOp, type IModelLayout, layoutModelUv, layoutUvOp, type LayoutUvOp };
 
 const textureRef = z.union([z.string().min(1), z.number().int().min(0)]).describe("Texture UUID, name, or index in textures[].");
 
-/** The `layout_uv` edit operation: packs UVs into an atlas (usable inside `bbmodel_edit`). */
-export const layoutUvOp = z.object({
-  op: z.literal("layout_uv"),
-  texture: textureRef.optional().describe("Lay out the faces of this texture (and faces with no texture). Defaults to the texture most faces use; with no texture, every cube and mesh."),
-  mode: z.enum(["auto", "box", "per_face"]).default("auto").describe("auto keeps each cube's box UV setting; box and per_face convert every cube."),
-  texel_density: z.number().int().min(1).max(64).optional().describe("Image pixels per model unit. Defaults to the texture's current density, or 1 (1:1 Minecraft pixels)."),
-  padding: z.number().int().min(0).max(16).optional().describe("Pixel gutter between islands. Defaults to 0 for box UV only, 1 when any per-face or mesh island exists."),
-  allow_rotate: z.boolean().default(false).describe("Let per-face islands turn 90° to pack tighter (the face UV rotation compensates)."),
-  share: z
-    .object({
-      identical: z.boolean().default(false).describe("Same-size cubes share one island (same face directions in per-face mode)."),
-      mirrored: z.boolean().default(false).describe("Same-size _l/_r (left/right) pairs share a mirrored island."),
-    })
-    .default({}),
-  resize: z.enum(["grow_pow2", "fixed"]).default("grow_pow2").describe("grow_pow2 picks the smallest power-of-two atlas that fits; fixed keeps the texture size."),
-  max_size: z.number().int().min(16).max(8192).default(512).describe("Largest atlas side in pixels."),
-  remap_pixels: z.boolean().default(true).describe("Move painted pixels along with their faces."),
-});
-
-/** A parsed `layout_uv` operation. */
-export type LayoutUvOp = z.output<typeof layoutUvOp>;
-
-const layoutParams = layoutUvOp.omit({ op: true });
-const paintLayoutParams = layoutUvOp.omit({ op: true, texture: true });
-
-const layoutOptions = (p: z.output<typeof paintLayoutParams>): ILayoutUvOptions => ({
-  mode: p.mode,
-  texelDensity: p.texel_density,
-  padding: p.padding,
-  allowRotate: p.allow_rotate,
-  share: p.share,
-  resize: p.resize,
-  maxSize: p.max_size,
-  remapPixels: p.remap_pixels,
-});
-
-// ---------------------------------------------------------------------------
-// Document bridge
-
-/** Index of a face's texture: `null` disabled, `undefined` none assigned. */
-function faceTextureIndex(doc: IBBModel, texture: unknown): number | null | undefined {
-  if (texture === null) return null;
-  if (typeof texture === "number") return texture;
-  if (typeof texture === "string") {
-    const index = doc.textures.findIndex((entry) => entry.uuid === texture);
-    return index >= 0 ? index : undefined;
-  }
-  return undefined;
-}
-
-/**
- * The texture to lay out or paint: the given one, else the one most faces use, else the first color texture.
- *
- * @returns `undefined` when the model has no texture.
- */
-function pickTexture(doc: IBBModel, ref: string | number | undefined): number | undefined {
-  if (ref !== undefined) return resolveTexture(doc, ref);
-  if (doc.textures.length === 0) return undefined;
-  const counts = new Map<number, number>();
-  for (const element of doc.elements) {
-    const faces = isCube(element) || isMesh(element) ? Object.values(element.faces) : [];
-    for (const face of faces) {
-      const index = faceTextureIndex(doc, face.texture);
-      if (typeof index === "number" && index < doc.textures.length) counts.set(index, (counts.get(index) ?? 0) + 1);
-    }
-  }
-  const ranked = [...counts.entries()].toSorted((a, b) => b[1] - a[1] || a[0] - b[0]);
-  if (ranked[0]) return ranked[0][0];
-  const color = doc.textures.findIndex((texture) => (texture.pbr_channel ?? "color") === "color");
-  return color >= 0 ? color : 0;
-}
-
-/** Whether a face belongs to the texture being edited (faces with no texture are claimed). */
-function usesTexture(doc: IBBModel, textureIndex: number | undefined): (texture: unknown) => boolean {
-  return (texture) => {
-    const index = faceTextureIndex(doc, texture);
-    if (index === null) return false;
-    return index === undefined || textureIndex === undefined || index === textureIndex;
-  };
-}
-
-/** Decodes an embedded PNG texture, or `undefined` when the texture only links to a file. */
-function readTextureImage(texture: ITexture): IRgbaBuffer | undefined {
-  if (!texture.source?.startsWith("data:image/png")) return undefined;
-  const image = decodePng(decodePngDataUrl(texture.source));
-  return { width: image.width, height: image.height, data: image.data };
-}
-
 const blank = (width: number, height: number): IRgbaBuffer => ({ width, height, data: new Uint8Array(width * height * 4) });
-
-const uvSizeOf = (doc: IBBModel, texture: ITexture | undefined): { width: number; height: number } => ({
-  width: texture?.uv_width ?? doc.resolution.width,
-  height: texture?.uv_height ?? doc.resolution.height,
-});
-
-/** Cubes and meshes on a texture, as the packer sees them. */
-function packInput(doc: IBBModel, textureIndex: number | undefined): { cubes: IPackCube[]; meshes: IPackMesh[] } {
-  const uses = usesTexture(doc, textureIndex);
-  const cubes = doc.elements.filter(isCube).flatMap((element): IPackCube[] => {
-    const cube = refreshBoxUv(element, doc.meta);
-    const faces = Object.fromEntries(
-      CUBE_FACES.flatMap((face) => {
-        const saved = cube.faces[face];
-        return saved ? [[face, { uv: [...saved.uv], rotation: saved.rotation, enabled: uses(saved.texture) }]] : [];
-      }),
-    );
-    if (!Object.values(faces).some((face) => face.enabled)) return [];
-    return [{ id: cube.uuid, name: cube.name, from: cube.from, to: cube.to, boxUv: cube.box_uv ?? doc.meta.box_uv, uvOffset: cube.uv_offset, mirrorUv: cube.mirror_uv, faces }];
-  });
-  const meshes = doc.elements.filter(isMesh).flatMap((mesh): IPackMesh[] => {
-    const faces = Object.entries(mesh.faces).map(([key, face]) => ({ key, vertices: face.vertices, uv: face.uv, enabled: uses(face.texture) }));
-    return faces.some((face) => face.enabled) ? [{ id: mesh.uuid, name: mesh.name, faces }] : [];
-  });
-  return { cubes, meshes };
-}
-
-/** Writes a packer result into the document. */
-function applyLayout(doc: IBBModel, result: ILayoutUvResult, textureIndex: number | undefined, mode: ILayoutUvOptions["mode"]): IBBModel {
-  const elements = doc.elements.map((element) => {
-    if (isCube(element)) {
-      const layout = result.cubes[element.uuid];
-      if (!layout) return element;
-      if (layout.boxUv) {
-        // Box UV ignores face rotation in Blockbench; clear any left over from a per-face layout.
-        const faces = Object.fromEntries(Object.entries(element.faces).map(([face, data]) => [face, { ...data, rotation: undefined }]));
-        const updated: ICube = { ...element, box_uv: true, uv_offset: layout.uvOffset ?? [0, 0], mirror_uv: layout.mirrorUv === true, faces: stripUndefined(faces) };
-        return refreshBoxUv(updated, doc.meta);
-      }
-      const faces = { ...element.faces };
-      for (const [face, next] of Object.entries(layout.faces)) {
-        const { rotation: _old, ...rest } = faces[face] ?? { uv: next.uv };
-        faces[face] = { ...rest, uv: next.uv, ...(next.rotation ? { rotation: next.rotation } : {}) };
-      }
-      return { ...element, box_uv: false, faces };
-    }
-    if (isMesh(element)) {
-      const uvs = result.meshes[element.uuid];
-      if (!uvs) return element;
-      const faces = Object.fromEntries(Object.entries(element.faces).map(([key, face]) => [key, uvs[key] ? { ...face, uv: { ...face.uv, ...uvs[key] } } : face]));
-      return { ...element, faces };
-    }
-    return element;
-  });
-  const old = doc.resolution;
-  // Textures without their own UV size follow the project resolution; pin the old one so they keep mapping as before.
-  const textures = doc.textures.map((texture, index) => {
-    if (index === textureIndex) return { ...texture, uv_width: result.uvSize.width, uv_height: result.uvSize.height };
-    return texture.uv_width === undefined ? { ...texture, uv_width: old.width, uv_height: old.height } : texture;
-  });
-  const meta = mode === "box" || mode === "per_face" ? { ...doc.meta, box_uv: mode === "box" } : doc.meta;
-  return { ...doc, meta, elements, textures, resolution: { ...doc.resolution, ...result.uvSize } };
-}
-
-function stripUndefined<T extends Record<string, Record<string, unknown>>>(faces: T): T {
-  return Object.fromEntries(Object.entries(faces).map(([key, face]) => [key, Object.fromEntries(Object.entries(face).filter(([, value]) => value !== undefined))])) as T;
-}
-
-/** What a document layout produced. */
-export interface IModelLayout {
-  doc: IBBModel;
-  result: ILayoutUvResult;
-  texture?: { uuid: string; name: string };
-  remapped: boolean;
-  warnings: string[];
-}
-
-/**
- * Packs a model's UVs for one texture and moves that texture's pixels along.
- *
- * @throws Error when nothing uses the texture or the islands do not fit.
- */
-export function layoutModelUv(doc: IBBModel, options: ILayoutUvOptions & { texture?: string | number }): IModelLayout {
-  const textureIndex = pickTexture(doc, options.texture);
-  const texture = textureIndex === undefined ? undefined : doc.textures[textureIndex];
-  const warnings: string[] = [];
-  const image = texture && options.remapPixels !== false ? readTextureImage(texture) : undefined;
-  if (texture && options.remapPixels !== false && !image) warnings.push(`Texture ${texture.name} is not embedded, so its pixels were not moved with the new UVs.`);
-  const result = layoutUv({ ...packInput(doc, textureIndex), uvSize: uvSizeOf(doc, texture), floatBoxSize: FLOAT_BOX_UV_FORMATS.has(doc.meta.model_format), image }, options);
-  let next = applyLayout(doc, result, textureIndex, options.mode);
-  if (texture && result.remappedImage) {
-    const { width, height, data } = result.remappedImage;
-    const op = operationSchema.parse({ op: "update_texture", target: texture.uuid, source: pngDataUrl(encodePng(data, width, height)), width, height });
-    next = applyOperations(next, [op]).doc;
-  }
-  return { doc: next, result, ...(texture ? { texture: { uuid: texture.uuid, name: texture.name } } : {}), remapped: result.remappedImage !== undefined, warnings };
-}
-
-const layoutSummary = (layout: IModelLayout): string =>
-  `${layout.result.width}×${layout.result.height} px atlas (UV ${layout.result.uvSize.width}×${layout.result.uvSize.height}), ${layout.result.islands.length} islands, ${layout.result.shared.length} shared, ${layout.result.moved} moved, ${Math.round(layout.result.utilization * 100)}% used${layout.remapped ? ", pixels remapped" : ""}`;
-
-/** Applies a `layout_uv` operation; the result matches the shape of `bbmodel_edit` operation results. */
-export function applyLayoutUvOp(doc: IBBModel, op: LayoutUvOp): [IBBModel, { op: "layout_uv"; uuid?: string; name?: string; detail: string }] {
-  const layout = layoutModelUv(doc, { ...layoutOptions(op), ...(op.texture === undefined ? {} : { texture: op.texture }) });
-  const detail = [layoutSummary(layout), ...layout.warnings].join("; ");
-  return [layout.doc, { op: "layout_uv", ...(layout.texture ? { uuid: layout.texture.uuid, name: layout.texture.name } : {}), detail }];
-}
 
 /** World transform of an element: its own rotation, then every ancestor group's. */
 function elementTransform(index: IModelIndex, transforms: ReturnType<typeof groupTransforms>, uuid: string, origin: Vec3, rotation: Vec3 | undefined) {

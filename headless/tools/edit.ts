@@ -68,14 +68,13 @@ const createTool = defineTool({
 });
 
 const OPERATIONS_HELP = [
-  "Applies operations in order as one atomic write. Operation errors report their position. Blocking format violations reject the batch.",
-  "Outliner: add_group, add_cube, update_node, remove_node, add_locator.",
-  "Materials and textures: add_material, update_material, add_texture, update_texture, assign_texture.",
-  "Animation: add_animation, remove_animation, set_keyframe, remove_keyframe, set_particle_keyframe, remove_particle_keyframe.",
-  "Meshes (Generic format): add_mesh, add_mesh_primitive, edit_mesh, map_mesh_uv.",
-  "Project: set_model_properties.",
-  "References accept UUIDs or exact names. Coordinates are in model units and rotations are in degrees (Euler ZYX).",
-  "Cube bounds can use from + to or center + size. Removing a group also removes its subtree and animators.",
+  "Applies operations in order as one atomic write. Errors report their position; format violations reject the batch.",
+  "Outliner: add_group, add_cube (from+to or center+size), update_node, remove_node, add_locator.",
+  "Craft & symmetry: mirror, duplicate (linear/radial array), attach (flush/seated contact), auto_pivot, add_stack, add_profile (lathe), add_sweep (tube/rigged chain), layout_uv.",
+  "Materials & textures: add_material, update_material, add_texture, update_texture, assign_texture.",
+  "Animation: add_animation, remove_animation, set_keyframe, set_keyframes (batch + easing), remove_keyframe, mirror_animation, cycle_wave, follow_through, close_loop, set_particle_keyframe, remove_particle_keyframe.",
+  "Meshes (free format): add_mesh, add_mesh_primitive, edit_mesh, map_mesh_uv.",
+  "Project: set_model_properties. Nodes accept UUIDs or exact names; rotations are degrees (Euler ZYX).",
 ].join(" ");
 
 const editTool = defineTool({

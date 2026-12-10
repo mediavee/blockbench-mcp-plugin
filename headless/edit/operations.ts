@@ -41,6 +41,8 @@ import { groupRef, indexNames, type NodeKind, resolveNode } from "../document/tr
 import { boxUvSize, computeBoxUv, defaultFaceUv } from "../geometry/box-uv";
 import { addLocatorOp, applyAddLocator, applyRemoveParticleKeyframe, applySetParticleKeyframe, EFFECTS_ANIMATOR_KEY, removeParticleKeyframeOp, setParticleKeyframeOp } from "./particle-operations";
 import { addMeshOp, addMeshPrimitiveOp, assignMeshTexture, editMeshOp, mapMeshUvOp, MESH_HANDLERS } from "./mesh-operations";
+import { CRAFT_HANDLERS, CRAFT_OPERATION_SCHEMAS } from "./craft-operations";
+import { applyLayoutUvOp, layoutUvOp } from "./uv-operations";
 import { findAnimation, freshUuid } from "./refs";
 
 const nodeRef = z.string().min(1).describe("UUID or exact name.");
@@ -231,6 +233,8 @@ export const operationSchema = z.discriminatedUnion("op", [
   addMeshPrimitiveOp,
   editMeshOp,
   mapMeshUvOp,
+  layoutUvOp,
+  ...CRAFT_OPERATION_SCHEMAS,
 ]);
 
 /** One parsed edit operation. */
@@ -990,9 +994,12 @@ function applyParticleEdit(draft: ModelDraft, op: Extract<Operation, { op: "set_
   return result;
 }
 
-type Handler<K extends Operation["op"]> = (draft: ModelDraft, op: Extract<Operation, { op: K }>) => IOperationResult;
+type DraftOp = Exclude<Operation["op"], keyof typeof CRAFT_HANDLERS | "layout_uv">;
+type DraftHandler<K extends DraftOp> = (draft: ModelDraft, op: Extract<Operation, { op: K }>) => IOperationResult;
+type DocOp = keyof typeof CRAFT_HANDLERS | "layout_uv";
+type DocHandler<K extends DocOp> = (doc: IBBModel, op: Extract<Operation, { op: K }>) => [IBBModel, IOperationResult];
 
-const HANDLERS: { [K in Operation["op"]]: Handler<K> } = {
+const DRAFT_HANDLERS: { [K in DraftOp]: DraftHandler<K> } = {
   add_group: applyAddGroup,
   add_cube: applyAddCube,
   update_node: applyUpdateNode,
@@ -1016,6 +1023,23 @@ const HANDLERS: { [K in Operation["op"]]: Handler<K> } = {
   map_mesh_uv: applyMeshEdit,
 };
 
+const DOC_HANDLERS: { [K in DocOp]: DocHandler<K> } = {
+  layout_uv: applyLayoutUvOp,
+  ...CRAFT_HANDLERS,
+};
+
+/** Marks nodes added or mutated by a pure whole-document op so format guards inspect them. */
+function collectChangedUuids(before: IBBModel, after: IBBModel, into: Set<string>): void {
+  const prevElements = new Map(before.elements.map((element) => [element.uuid, element]));
+  const prevGroups = new Map(before.groups.map((group) => [group.uuid, group]));
+  for (const element of after.elements) {
+    if (prevElements.get(element.uuid) !== element) into.add(element.uuid);
+  }
+  for (const group of after.groups) {
+    if (prevGroups.get(group.uuid) !== group) into.add(group.uuid);
+  }
+}
+
 /**
  * Applies operations in order without changing the input document.
  *
@@ -1023,12 +1047,23 @@ const HANDLERS: { [K in Operation["op"]]: Handler<K> } = {
  */
 export function applyOperations(doc: IBBModel, operations: readonly Operation[]): { doc: IBBModel; results: IOperationResult[]; touchedUuids: ReadonlySet<string> } {
   if (operations.length === 0) return { doc, results: [], touchedUuids: new Set() };
-  const draft = new ModelDraft(doc);
+  let draft = new ModelDraft(doc);
   const results: IOperationResult[] = [];
   operations.forEach((operation, position) => {
     try {
-      const handler = HANDLERS[operation.op] as Handler<typeof operation.op>;
-      results.push(handler(draft, operation));
+      if (operation.op in DOC_HANDLERS) {
+        const currentDoc = draft.finish();
+        const touched = draft.touchedUuids;
+        const handler = DOC_HANDLERS[operation.op as DocOp] as DocHandler<DocOp>;
+        const [nextDoc, result] = handler(currentDoc, operation as Extract<Operation, { op: DocOp }>);
+        collectChangedUuids(currentDoc, nextDoc, touched);
+        draft = new ModelDraft(nextDoc);
+        for (const uuid of touched) draft.touchedUuids.add(uuid);
+        results.push(result);
+        return;
+      }
+      const handler = DRAFT_HANDLERS[operation.op as DraftOp] as DraftHandler<DraftOp>;
+      results.push(handler(draft, operation as Extract<Operation, { op: DraftOp }>));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error(`Operation ${position + 1} (${operation.op}) failed: ${reason}`);

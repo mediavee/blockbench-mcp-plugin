@@ -461,6 +461,71 @@ describe("headless MCP server", () => {
     const missing = await session.call("blockbench_launch", { file: "nope.bbmodel" });
     expect(missing.content[0]?.type === "text" ? missing.content[0].text : "").toContain("File not found");
   });
+
+  test("craft pipeline: craft ops + layout_uv + bbmodel_paint + bbmodel_review + bbmodel_uv_map + craft guides", async () => {
+    const session = await connect(root, "studio-artist");
+    const created = await session.json<{ revision: string }>("bbmodel_create", {
+      file: "lantern.bbmodel",
+      format: "free",
+      name: "lantern",
+      box_uv: false,
+      resolution: { width: 32, height: 32 },
+    });
+
+    const built = await session.json<{ revision: string; results: { op: string }[] }>("bbmodel_edit", {
+      file: "lantern.bbmodel",
+      expected_revision: created.revision,
+      operations: [
+        { op: "add_group", name: "body", origin: [0, 0, 0] },
+        { op: "add_stack", name: "pedestal", base: [0, 0, 0], parent: "body", segments: [{ size: [10, 10], height: 2 }, { size: [8, 8], height: 8 }, { size: [12, 12], height: 2 }] },
+        { op: "add_cube", name: "rib_l", center: [-4.5, 6, -4.5], size: [1.5, 8, 1.5], parent: "body" },
+        { op: "mirror", targets: ["rib_l"], axis: "x" },
+        { op: "layout_uv", mode: "per_face", padding: 1, share: { mirrored: true } },
+        { op: "add_animation", name: "animation.lantern.sway", length: 1, loop: "loop" },
+        { op: "cycle_wave", animation: "animation.lantern.sway", bone: "body", channel: "rotation", axis: "z", amplitude: 6, as: "keys" },
+        { op: "close_loop", animation: "animation.lantern.sway" },
+      ],
+    });
+    expect(built.results.map((r) => r.op)).toContain("mirror");
+    expect(built.results.map((r) => r.op)).toContain("layout_uv");
+
+    const painted = await session.json<{ revision: string; colors_used: number; faces_painted: number }>("bbmodel_paint", {
+      file: "lantern.bbmodel",
+      expected_revision: built.revision,
+      layers: [
+        { op: "material", targets: ["pedestal_*"], recipe: "forged_iron" },
+        { op: "material", targets: ["rib_*"], recipe: "aged_brass" },
+        { op: "edge", targets: ["*"], highlight: 1, shadow: 1 },
+        { op: "ao", strength: 0.65, samples: 8 },
+      ],
+    });
+    expect(painted.colors_used).toBeGreaterThan(4);
+    expect(painted.faces_painted).toBeGreaterThan(0);
+
+    const review = await session.json<{ score: number; grade: string; breakdown: Record<string, number> }>("bbmodel_review", {
+      file: "lantern.bbmodel",
+    });
+    expect(review.score).toBeGreaterThan(50);
+    expect(["S", "A", "B", "C", "D", "F"]).toContain(review.grade);
+
+    const uvMap = await session.call("bbmodel_uv_map", { file: "lantern.bbmodel" });
+    expect(uvMap.isError).toBeFalsy();
+    expect(uvMap.content.some((part) => part.type === "image")).toBe(true);
+
+    const { resources } = await session.client.listResources();
+    expect(resources.map((r) => r.uri)).toContain("bbmodel://guides/craft-workflow");
+    expect(resources.map((r) => r.uri)).toContain("bbmodel://palettes");
+    const palettesRes = await session.client.readResource({ uri: "bbmodel://palettes" });
+    const first = palettesRes.contents[0];
+    expect(first && "text" in first && JSON.parse(first.text).recipes.oak_planks).toBeDefined();
+  });
+
+  test("tools/list stays within strict schema byte budget", async () => {
+    const { client } = await connect(root, "budget-check");
+    const { tools } = await client.listTools();
+    const bytes = Buffer.byteLength(JSON.stringify(tools), "utf8");
+    expect(bytes).toBeLessThan(150_000);
+  });
 });
 
 describe("bb-render bridge", () => {

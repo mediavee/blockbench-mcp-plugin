@@ -1,4 +1,7 @@
-### Construct models in `.geo.json` format first
+### Build clean silhouettes first, then pack UVs and bake studio pixel art
 
-- `.geo.json` models can be created entirely outside of Blockbench, if the AI agent knows the proper syntax.
-- Use the `from_geo_json` tool to import the `.geo.json` string into a 3D model in Blockbench. A screenshot of the result will be returned.
+- Establish three scale tiers (primary silhouette, secondary structural forms, tertiary rivets/trim/accents) rather than stacking uniform cubes.
+- Keep bone pivots at physical joints (hips, shoulders, neck, hinges) rather than `[0, 0, 0]`.
+- Avoid coplanar overlapping faces (Z-fighting): offset recessed panels or armor layers by at least `0.05` units or use `inflate`.
+- After blocking out geometry, run `pack_uv_atlas` and `paint_model_procedural` (with studio recipes, 1px edge highlights, ASCII glyphs for focal details, and 3D `ao` baking) for crisp, non-overlapping pixel art.
+- For Bedrock `.geo.json` imports, you can also use `from_geo_json` to import directly into Blockbench.

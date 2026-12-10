@@ -44,6 +44,9 @@ lib/
   util.ts             # Shared utilities
   constants.ts        # VERSION and other constants
   particles/          # Bedrock particle core shared by plugin and headless: design schema, presets, builder, validator, pack planner
+  png-codec.ts        # Zero-dep fast PNG decoder/encoder (native zlib.crc32, RGB24/RGBA8, Sub filter)
+  uv-packer/          # Pure TS UV atlas packer (box cross + MaxRects BSSF per-face, sharing, pixel remap) shared by plugin and headless
+  texturing/          # Pure TS procedural pixel-art, 21 studio material recipes, OKLab hue-shifted ramps, 3D OBB ray-traced AO, PBR normal/MER derivation
   sessions.ts         # Session management
 ui/
   index.ts            # Panel UI
@@ -65,7 +68,8 @@ headless/             # Standalone Bun MCP server that edits .bbmodel files with
   gates/              # Geometry/animation validation gates + defect injectors (self-test)
   formats/            # Codecs ported from Blockbench: Bedrock .geo.json, Java block/item (java-block*), modded entity Java; rules.ts = per-format capabilities + checkElements
   mesh/               # Pure mesh library: Add Mesh primitives, editing (merge, extrude, loop cut, subdivide), Auto UV (ports of Blockbench)
-  edit/operations.ts  # Pure batch edit operations used by bbmodel_edit (particle ops in edit/particle-operations.ts, mesh ops in edit/mesh-operations.ts, format guard in edit/format-guard.ts)
+  edit/operations.ts  # Pure batch edit operations used by bbmodel_edit (craft-operations.ts, uv-operations.ts, particle-operations.ts, mesh-operations.ts, format-guard.ts)
+  resources/          # MCP resources (studio craft guides, pixel-art/animation guides, curated palette & recipe catalog)
   render/             # Render bridge (bb-render.ts spawns Node) + runtime.ts (installs/bundles the engine on first use)
     engine/           # Node-run still renderer, a trimmed bb-render port: three, three-blockbench, Dawn; own png codec
   package.json        # Dependencies of render/engine only; installed into a cache folder, never the plugin's node_modules

@@ -24,7 +24,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 /** Packages the bundled engine imports at run time, resolved from `home/node_modules`. */
 const EXTERNAL_PACKAGES = ["three", "three/*", "three-blockbench", "@rendergl/*"];
@@ -68,9 +68,9 @@ export function locateEngineDir(): string {
   return found;
 }
 
-/** Stable hash of file contents, used to decide when the install or bundle is out of date. */
-async function hashFiles(paths: readonly string[]): Promise<string> {
-  const texts = await Promise.all(paths.map(async (path) => `${path}\n${await Bun.file(path).text()}`));
+/** Stable hash of file contents using relative paths, so identical checkouts/worktrees share one cache. */
+async function hashFiles(paths: readonly string[], baseDir: string): Promise<string> {
+  const texts = await Promise.all(paths.map(async (path) => `${relative(baseDir, path).replaceAll("\\", "/")}\n${await Bun.file(path).text()}`));
   return Bun.hash(texts.join("\u0000")).toString(36);
 }
 
@@ -190,8 +190,8 @@ export async function prepareRenderRuntime(options: IPrepareOptions = {}): Promi
   const locked = existsSync(lockfile);
   const cli = join(home, "cli.mjs");
 
-  const installHash = await hashFiles(locked ? [manifest, lockfile] : [manifest]);
-  const buildHash = await hashFiles(await engineSources(engineDir));
+  const installHash = await hashFiles(locked ? [manifest, lockfile] : [manifest], dirname(manifest));
+  const buildHash = await hashFiles(await engineSources(engineDir), engineDir);
   const upToDate = async (): Promise<boolean> =>
     (await readStamp(join(home, ".install"))) === installHash &&
     (await readStamp(join(home, ".build"))) === buildHash &&
