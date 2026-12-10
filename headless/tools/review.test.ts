@@ -202,4 +202,15 @@ describe("bbmodel_review MCP tool", () => {
     expect(parsed.breakdown).toHaveProperty("rig_animation");
     expect(Array.isArray(parsed.fixes)).toBe(true);
   });
+
+  test("huge repeated UV coordinates terminate immediately without precision-loss infinite loops", () => {
+    const doc = craftedCreature();
+    doc.textures[0] = { ...doc.textures[0]!, wrap_mode: "repeat" };
+    const firstCube = doc.elements.find(isCube);
+    if (firstCube) {
+      firstCube.faces.north = { ...firstCube.faces.north!, uv: [1e20, 1e20, 1e20 + 16, 1e20 + 16] };
+    }
+    const review = reviewModel(doc);
+    expect(review.score).toBeGreaterThanOrEqual(0);
+  });
 });

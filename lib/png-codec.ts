@@ -164,17 +164,25 @@ export function decodePng(bytes: Uint8Array): IRgbaImage {
   const height = header.readUInt32BE(4);
   const depth = header[8]!;
   const colorType = header[9]!;
+  if (width === 0 || height === 0) throw new Error("PNG dimensions must be positive");
+  if (width > 16_384 || height > 16_384 || width * height > 67_108_864) {
+    throw new Error(`PNG dimensions ${width}x${height} exceed decoder safety limit`);
+  }
   if (header[12] !== 0) throw new Error("Interlaced PNG textures are not supported; re-save the texture without interlacing");
   const channels = CHANNELS[colorType];
   if (channels === undefined || ![1, 2, 4, 8, 16].includes(depth)) {
     throw new Error(`Unsupported PNG format (color type ${colorType}, ${depth}-bit)`);
   }
 
-  const compressed = idatChunks.length === 1 ? idatChunks[0]! : Buffer.concat(idatChunks);
-  const raw = zlib.inflateSync(compressed);
   const bitsPerPixel = channels * depth;
   const rowBytes = Math.ceil((width * bitsPerPixel) / 8);
-  if (raw.length < (rowBytes + 1) * height) throw new Error("PNG pixel data is truncated");
+  const expectedRawBytes = (rowBytes + 1) * height;
+  const idatBytes = idatChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  if (idatBytes > 64 * 1024 * 1024) throw new Error("PNG IDAT payload exceeds decoder safety limit");
+
+  const compressed = idatChunks.length === 1 ? idatChunks[0]! : Buffer.concat(idatChunks, idatBytes);
+  const raw = zlib.inflateSync(compressed, { maxOutputLength: expectedRawBytes });
+  if (raw.length < expectedRawBytes) throw new Error("PNG pixel data is truncated");
   const pixels = unfilter(raw, height, Math.max(1, bitsPerPixel >> 3), rowBytes);
 
   // Zero-copy fast path for 8-bit RGBA (by far the most common Blockbench texture format).

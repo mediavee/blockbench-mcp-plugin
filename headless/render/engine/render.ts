@@ -116,6 +116,16 @@ export class ModelCache {
       return { model: existing, owned: false };
     }
     const model = await loadModel(path, { textureFilter, hasClip });
+    // Store under the revision of the bytes actually parsed so a concurrent edit cannot poison an older cache slot.
+    const verifiedPrefix = cacheKey.endsWith(`:${model.contentRevision}`) ? cacheKey : `${path}:${model.contentRevision}`;
+    const storeKey = `${verifiedPrefix}|${textureFilter}|${hasClip ? 1 : 0}`;
+    const alreadyCached = this.entries.get(storeKey);
+    if (alreadyCached !== undefined) {
+      model.dispose();
+      this.entries.delete(storeKey);
+      this.entries.set(storeKey, alreadyCached);
+      return { model: alreadyCached, owned: false };
+    }
     if (this.entries.size >= this.maxEntries) {
       const oldestKey = this.entries.keys().next().value;
       if (oldestKey !== undefined) {
@@ -123,7 +133,7 @@ export class ModelCache {
         this.entries.delete(oldestKey);
       }
     }
-    this.entries.set(fullKey, model);
+    this.entries.set(storeKey, model);
     return { model, owned: false };
   }
 

@@ -416,6 +416,7 @@ export class BbRenderer {
   private cliPromise: Promise<string> | undefined;
   private readonly idleWorkers: RenderWorker[] = [];
   private readonly workers = new Set<RenderWorker>();
+  private closed = false;
 
   constructor(readonly config: IRendererConfig) {
     this.semaphore = new Semaphore(Math.max(1, config.concurrency));
@@ -428,6 +429,7 @@ export class BbRenderer {
 
   /** Kills every worker, failing the renders in flight; the server calls it when its client leaves. */
   close(): void {
+    this.closed = true;
     this.idleWorkers.length = 0;
     this.workers.forEach((worker) => worker.fail(new Error("The renderer was closed.")));
     this.workers.clear();
@@ -483,8 +485,12 @@ export class BbRenderer {
 
   /** Borrows an idle worker, starting one when none is free; the semaphore bounds how many exist. */
   private async withWorker<T>(cli: string, task: (worker: RenderWorker) => Promise<T>): Promise<T> {
+    if (this.closed) throw new Error("The renderer was closed.");
     let worker = this.idleWorkers.pop();
-    while (worker?.dead) worker = this.idleWorkers.pop();
+    while (worker?.dead) {
+      this.workers.delete(worker);
+      worker = this.idleWorkers.pop();
+    }
     if (worker === undefined) {
       worker = new RenderWorker(this.config.node, cli, this.config.timeoutMs);
       this.workers.add(worker);
@@ -492,8 +498,12 @@ export class BbRenderer {
     try {
       return await task(worker);
     } finally {
-      if (worker.dead) this.workers.delete(worker);
-      else this.idleWorkers.push(worker);
+      if (worker.dead || this.closed) {
+        this.workers.delete(worker);
+        if (!worker.dead) worker.fail(new Error("The renderer was closed."));
+      } else {
+        this.idleWorkers.push(worker);
+      }
     }
   }
 }

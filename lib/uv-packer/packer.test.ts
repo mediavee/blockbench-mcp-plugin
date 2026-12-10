@@ -279,6 +279,24 @@ describe("meshes", () => {
     expect((f2?.e?.[0] ?? 0) - (f1?.a?.[0] ?? 0)).toBe(6);
     expectNoOverlap(result.islands, 1);
   });
+
+  test("arbitrary mesh IDs like __proto__ never pollute Object.prototype", () => {
+    const quad = (key: string, keys: string[], uvs: [number, number][]) => ({
+      key,
+      vertices: keys,
+      uv: Object.fromEntries(keys.map((k, i) => [k, uvs[i] ?? [0, 0]])),
+      enabled: true,
+    });
+    const mesh = {
+      id: "__proto__",
+      name: "proto_mesh",
+      faces: [quad("pollutedKey", ["a", "b", "c", "d"], [[0, 0], [4, 0], [4, 4], [0, 4]])],
+    };
+    const result = layoutUv({ cubes: [], meshes: [mesh], uvSize: { width: 16, height: 16 } });
+    expect(({} as Record<string, unknown>).pollutedKey).toBeUndefined();
+    expect(Object.getPrototypeOf(result.meshes)).toBeNull();
+    expect(result.meshes["__proto__"]?.pollutedKey).toBeDefined();
+  });
 });
 
 describe("helpers", () => {

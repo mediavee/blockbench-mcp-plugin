@@ -135,18 +135,29 @@ export const uvSizeOf = (doc: IBBModel, texture: ITexture | undefined): { width:
   height: texture?.uv_height ?? doc.resolution.height,
 });
 
-function packInput(doc: IBBModel, textureIndex: number | undefined): { cubes: IPackCube[]; meshes: IPackMesh[] } {
+function packInput(doc: IBBModel, textureIndex: number | undefined, mode: ILayoutUvOptions["mode"]): { cubes: IPackCube[]; meshes: IPackMesh[] } {
   const uses = usesTexture(doc, textureIndex);
   const cubes = doc.elements.filter(isCube).flatMap((element): IPackCube[] => {
     const cube = refreshCubeBoxUv(element, doc.meta);
+    let hasOtherTexture = false;
     const faces = Object.fromEntries(
       CUBE_FACES.flatMap((face) => {
         const saved = cube.faces[face];
-        return saved ? [[face, { uv: [...saved.uv], rotation: saved.rotation, enabled: uses(saved.texture) }]] : [];
+        if (!saved) return [];
+        const enabled = uses(saved.texture);
+        if (!enabled && saved.texture !== null && saved.texture !== undefined) {
+          hasOtherTexture = true;
+        }
+        return [[face, { uv: [...saved.uv], rotation: saved.rotation, enabled }]];
       }),
     );
     if (!Object.values(faces).some((face) => face.enabled)) return [];
-    return [{ id: cube.uuid, name: cube.name, from: cube.from, to: cube.to, boxUv: cube.box_uv ?? doc.meta.box_uv, uvOffset: cube.uv_offset, mirrorUv: cube.mirror_uv, faces }];
+    // Box UV moves all 6 faces via one uv_offset; mixed-texture cubes cannot use box UV for a single texture.
+    if (hasOtherTexture && mode === "box") {
+      throw new Error(`Cube "${cube.name}" has faces assigned to another texture and cannot be packed in box UV mode for a single texture; use mode "per_face" instead.`);
+    }
+    const boxUv = hasOtherTexture ? false : (cube.box_uv ?? doc.meta.box_uv);
+    return [{ id: cube.uuid, name: cube.name, from: cube.from, to: cube.to, boxUv, uvOffset: cube.uv_offset, mirrorUv: cube.mirror_uv, faces }];
   });
   const meshes = doc.elements.filter(isMesh).flatMap((mesh): IPackMesh[] => {
     const faces = Object.entries(mesh.faces).map(([key, face]) => ({ key, vertices: face.vertices, uv: face.uv, enabled: uses(face.texture) }));
@@ -209,7 +220,7 @@ export function layoutModelUv(doc: IBBModel, options: ILayoutUvOptions & { textu
   const warnings: string[] = [];
   const image = texture && options.remapPixels !== false ? readTextureImage(texture) : undefined;
   if (texture && options.remapPixels !== false && !image) warnings.push(`Texture ${texture.name} is not embedded, so its pixels were not moved with the new UVs.`);
-  const result = layoutUv({ ...packInput(doc, textureIndex), uvSize: uvSizeOf(doc, texture), floatBoxSize: FLOAT_BOX_UV_FORMATS.has(doc.meta.model_format), image }, options);
+  const result = layoutUv({ ...packInput(doc, textureIndex, options.mode), uvSize: uvSizeOf(doc, texture), floatBoxSize: FLOAT_BOX_UV_FORMATS.has(doc.meta.model_format), image }, options);
   let next = applyLayout(doc, result, textureIndex, options.mode);
   if (texture && result.remappedImage && textureIndex !== undefined) {
     const { width, height, data } = result.remappedImage;

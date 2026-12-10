@@ -333,6 +333,7 @@ describe("PBR maps", () => {
     }
     expect(inferUvTexelDensity([[0, 0, 8, 8]], { width: 32, height: 32 })).toBe(1);
     expect(inferUvTexelDensity([[79.5, 61.5, 84.5, 63.5]], { width: 128, height: 64 })).toBe(2);
+    expect(inferUvTexelDensity([[1 / 3, 2 / 3, 2, 4 / 3]], { width: 64, height: 64 })).toBe(3);
     expect(inferUvTexelDensity([[1.25, 2.5, 3.75, 4.0]], { width: 64, height: 64 })).toBe(4);
   });
 });

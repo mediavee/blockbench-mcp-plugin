@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -19,6 +20,8 @@ export { findClip } from "./clips";
 /** A model ready to place in a scene, with its animation clips and a way to pose them. */
 export interface ILoadedModel {
   readonly name: string;
+  /** First 16 hex chars of SHA-256 of the exact file bytes parsed by loadModel. */
+  readonly contentRevision: string;
   readonly root: Object3D;
   /** Group bones keyed by Blockbench UUID. */
   readonly bones: ReadonlyMap<string, Bone>;
@@ -130,7 +133,9 @@ export function resolveFocusMeshes(root: Object3D, bones: ReadonlyMap<string, Bo
 
 /** Loads a Blockbench `.bbmodel` through three-blockbench into three.js objects. */
 export async function loadModel(path: string, options: ILoadModelOptions): Promise<ILoadedModel> {
-  const document = JSON.parse(await readFile(path, "utf8")) as BBModelDocument;
+  const rawBytes = await readFile(path);
+  const contentRevision = createHash("sha256").update(rawBytes).digest("hex").slice(0, 16);
+  const document = JSON.parse(rawBytes.toString("utf8")) as BBModelDocument;
   const loader = new BBModelLoader(undefined, {
     animationSampleRate: SAMPLE_RATE,
     maxAnimationSampleRate: SAMPLE_RATE,
@@ -171,6 +176,7 @@ export async function loadModel(path: string, options: ILoadModelOptions): Promi
 
   return {
     name: modelName,
+    contentRevision,
     root: model.scene,
     bones: model.bones,
     clips: model.animations,

@@ -126,6 +126,7 @@ let cubes: FakeCube[];
 let textures: FakeTexture[];
 const project = { name: "crate", texture_width: 16, texture_height: 16, box_uv: false };
 let undoLabels: string[];
+let lastAspects: Record<string, unknown> | undefined;
 let canvasUpdates: number;
 
 const undo = createUndoHost({
@@ -140,13 +141,20 @@ useGlobals(() => ({
   Cube: { get all() { return cubes; } },
   Mesh: { all: [] },
   Texture: Object.assign(FakeTexture, { get all() { return textures; } }),
-  TextureGroup: class {
-    uuid = "mat-1";
-    constructor(public opts: Record<string, unknown>) {}
-    add() { return this; }
-  },
+  TextureGroup: Object.assign(
+    class {
+      uuid = "mat-1";
+      is_material = true;
+      constructor(public opts: Record<string, unknown>) {}
+      add() { return this; }
+    },
+    { all: [] as unknown[] },
+  ),
   Undo: {
-    initEdit: () => undo.initEdit(),
+    initEdit: (aspects: Record<string, unknown>) => {
+      lastAspects = aspects;
+      return undo.initEdit();
+    },
     cancelEdit: (revert?: boolean) => undo.cancelEdit(revert),
     finishEdit(label: string) {
       undoLabels.push(label);
@@ -220,6 +228,8 @@ describe("desktop craft tools", () => {
     expect(parsed.pbr_generated).toBe(true);
     // Color texture + normal + MER created and attached.
     expect(textures.length).toBe(3);
+    expect((lastAspects?.textures as unknown[]).length).toBe(3);
+    expect((lastAspects?.texture_groups as unknown[]).length).toBe(1);
     expect(textures[0]!.source.startsWith("data:image/png;base64,")).toBe(true);
     expect(undoLabels).toEqual(["Agent painted procedural texture"]);
     expect(canvasUpdates).toBe(1);

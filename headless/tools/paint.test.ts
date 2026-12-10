@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { decodePng } from "@/lib/png-codec";
+import { decodePng, encodePng } from "@/lib/png-codec";
 import { faceRotation, faceSize, faceToRect } from "@/lib/texturing";
 import { decodePngDataUrl } from "../document/png";
 import { bbmodelSchema, CUBE_FACES, type CubeFaceName, type IBBModel, type ICube, isCube } from "../document/schema";
@@ -254,5 +254,30 @@ describe("layout_uv operation", () => {
     expect(doc.meta.box_uv).toBe(true);
     expect(doc.elements.filter(isCube).every((cube) => cube.box_uv === true && cube.uv_offset !== undefined)).toBe(true);
     expect(doc.resolution.width & (doc.resolution.width - 1)).toBe(0);
+  });
+
+  test("mixed-texture cubes refuse box UV mode and preserve other textures' face UVs in auto mode", () => {
+    const texA = `data:image/png;base64,${encodePng(new Uint8Array(16 * 16 * 4).fill(255), 16, 16).toString("base64")}`;
+    const mixed = applyOperations(
+      emptyModel("free", "mixed", false, { width: 16, height: 16 }),
+      operationSchema.array().parse([
+        { op: "add_texture", name: "front.png", source: texA, width: 16, height: 16 },
+        { op: "add_texture", name: "back.png", source: texA, width: 16, height: 16 },
+        {
+          op: "add_cube",
+          name: "panel",
+          from: [0, 0, 0],
+          to: [4, 4, 2],
+          faces: {
+            north: { uv: [0, 0, 4, 4], texture: 0 },
+            south: { uv: [12, 12, 14, 14], texture: 1 },
+          },
+        },
+      ]),
+    ).doc;
+    expect(() => applyLayoutUvOp(mixed, layoutUvOp.parse({ op: "layout_uv", texture: "front.png", mode: "box" }))).toThrow("another texture");
+    const [autoDoc] = applyLayoutUvOp(mixed, layoutUvOp.parse({ op: "layout_uv", texture: "front.png", mode: "auto" }));
+    const cube = autoDoc.elements.find(isCube);
+    expect(cube?.faces.south?.uv).toEqual([12, 12, 14, 14]);
   });
 });

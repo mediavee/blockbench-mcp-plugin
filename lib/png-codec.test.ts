@@ -68,4 +68,12 @@ describe("lib/png-codec", () => {
     const img = { width: 1, height: 2, data: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]) };
     expect(flipRows(img)).toEqual(new Uint8Array([5, 6, 7, 8, 1, 2, 3, 4]));
   });
+
+  test("rejects oversized PNG dimensions before decompressing", () => {
+    const valid = Buffer.from(encodePng(new Uint8Array([255, 0, 0, 255]), 1, 1));
+    // Overwrite IHDR width/height (offset 16..24) with 20000x20000.
+    valid.writeUInt32BE(20_000, 16);
+    valid.writeUInt32BE(20_000, 20);
+    expect(() => decodePng(valid)).toThrow("exceed decoder safety limit");
+  });
 });

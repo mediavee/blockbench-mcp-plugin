@@ -60,7 +60,11 @@ const TWO_CHAR_OPS = new Set(["==", "!=", "<=", ">=", "&&", "||", "??", "->"]);
 const SINGLE_OPS = new Set(["+", "-", "*", "/", "%", "<", ">", "!", "=", "?", ":"]);
 const PUNCTS = new Set(["(", ")", ",", ";"]);
 
+const MAX_SOURCE_LENGTH = 8192;
+const MAX_IDENT_LENGTH = 128;
+
 function tokenize(source: string): IToken[] {
+  if (source.length > MAX_SOURCE_LENGTH) throw new Error("Molang expression exceeds source length limit.");
   const tokens: IToken[] = [];
   let i = 0;
   const n = source.length;
@@ -99,7 +103,9 @@ function tokenize(source: string): IToken[] {
         if ((c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c === "_" || c === ".") i++;
         else break;
       }
-      tokens.push({ kind: "ident", value: source.slice(start, i) });
+      const ident = source.slice(start, i);
+      if (ident.length > MAX_IDENT_LENGTH) throw new Error("Molang identifier exceeds length limit.");
+      tokens.push({ kind: "ident", value: ident });
       continue;
     }
     const two = i + 1 < n ? source.slice(i, i + 2) : "";
@@ -368,6 +374,7 @@ const COMPILE_CACHE = new Map<string, ICompiledMolang>();
  * @throws Error on syntax errors or excessive token count.
  */
 export function compileMolang(source: string): ICompiledMolang {
+  if (source.length > MAX_SOURCE_LENGTH) throw new Error("Molang expression exceeds source length limit.");
   const trimmed = source.trim();
   const cached = COMPILE_CACHE.get(trimmed);
   if (cached !== undefined) return cached;
@@ -426,8 +433,15 @@ export function evaluateCompiledMolang(compiled: ICompiledMolang, context: IMola
         if (expr.op === "&&") return evalExpr(expr.left) !== 0 && evalExpr(expr.right) !== 0 ? 1 : 0;
         if (expr.op === "||") return evalExpr(expr.left) !== 0 || evalExpr(expr.right) !== 0 ? 1 : 0;
         if (expr.op === "??") {
+          // Molang ?? falls back only when a variable/query is undefined, preserving defined 0 values.
+          if (expr.left.kind === "ref") {
+            const { scope, name } = expr.left;
+            const table = scope === "t" ? temps : scope === "v" ? vars : (scope === "q" || scope === "c") ? queries : undefined;
+            if (table?.has(name)) return table.get(name)!;
+            return evalExpr(expr.right);
+          }
           const l = evalExpr(expr.left);
-          return Number.isFinite(l) && l !== 0 ? l : evalExpr(expr.right);
+          return Number.isFinite(l) ? l : evalExpr(expr.right);
         }
         const l = evalExpr(expr.left);
         const r = evalExpr(expr.right);

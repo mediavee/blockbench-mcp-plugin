@@ -543,28 +543,42 @@ function isUvRectFullyTransparent(
   uvH: number,
   repeat: boolean,
 ): boolean {
-  const px0 = Math.floor((minU / uvW) * img.width);
-  const px1 = Math.ceil((maxU / uvW) * img.width);
-  const py0 = Math.floor((minV / uvH) * img.height);
-  const py1 = Math.ceil((maxV / uvH) * img.height);
-
   const w = img.width;
   const h = img.height;
   if (w <= 0 || h <= 0) return false;
-
-  const startX = repeat ? px0 : Math.max(0, px0);
-  const endX = repeat ? Math.min(px1, px0 + w) : Math.min(w, px1);
-  const startY = repeat ? py0 : Math.max(0, py0);
-  const endY = repeat ? Math.min(py1, py0 + h) : Math.min(h, py1);
-  if (startX >= endX || startY >= endY) return false;
+  if (!Number.isFinite(minU) || !Number.isFinite(maxU) || !Number.isFinite(minV) || !Number.isFinite(maxV)) return false;
 
   const data = img.data;
+  if (repeat) {
+    // Normalize into [0, w) and iterate a bounded span so huge UVs cannot lose integer precision.
+    const spanU = maxU - minU;
+    const spanV = maxV - minV;
+    const normU = ((minU % uvW) + uvW) % uvW;
+    const normV = ((minV % uvH) + uvH) % uvH;
+    const baseX = Math.floor((normU / uvW) * w);
+    const baseY = Math.floor((normV / uvH) * h);
+    const lenX = spanU >= uvW ? w : Math.min(w, Math.max(0, Math.ceil(((normU + spanU) / uvW) * w) - baseX));
+    const lenY = spanV >= uvH ? h : Math.min(h, Math.max(0, Math.ceil(((normV + spanV) / uvH) * h) - baseY));
+    if (lenX === 0 || lenY === 0) return false;
+    for (let dy = 0; dy < lenY; dy++) {
+      const row = ((baseY + dy) % h) * w;
+      for (let dx = 0; dx < lenX; dx++) {
+        if ((data[(row + ((baseX + dx) % w)) * 4 + 3] ?? 0) > 0) return false;
+      }
+    }
+    return true;
+  }
+
+  const startX = Math.max(0, Math.floor((minU / uvW) * w));
+  const endX = Math.min(w, Math.ceil((maxU / uvW) * w));
+  const startY = Math.max(0, Math.floor((minV / uvH) * h));
+  const endY = Math.min(h, Math.ceil((maxV / uvH) * h));
+  if (startX >= endX || startY >= endY) return false;
+
   for (let y = startY; y < endY; y++) {
-    const wy = repeat ? ((y % h) + h) % h : y;
-    const row = wy * w;
+    const row = y * w;
     for (let x = startX; x < endX; x++) {
-      const wx = repeat ? ((x % w) + w) % w : x;
-      if ((data[(row + wx) * 4 + 3] ?? 0) > 0) return false;
+      if ((data[(row + x) * 4 + 3] ?? 0) > 0) return false;
     }
   }
   return true;

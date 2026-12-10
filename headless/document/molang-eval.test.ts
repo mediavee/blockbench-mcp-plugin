@@ -29,5 +29,13 @@ describe("headless/document/molang-eval", () => {
     expect(evaluateMolang("unknown.func(1)")).toBeUndefined();
     expect(evaluateMolang("1 + * 2")).toBeUndefined();
     expect(evaluateMolang("1 / 0")).toBe(0);
+    expect(evaluateMolang("1 + ".repeat(3000))).toBeUndefined();
+  });
+
+  test("null-coalescing ?? preserves defined zero values and falls back only when undefined", () => {
+    expect(evaluateMolang("v.amount = 0; return v.amount ?? 5;")).toBe(0);
+    expect(evaluateMolang("return v.missing ?? 5;")).toBe(5);
+    expect(evaluateMolang("t.flag = 0; return t.flag ?? 7;")).toBe(0);
+    expect(evaluateMolang("return t.unset ?? 7;")).toBe(7);
   });
 });

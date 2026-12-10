@@ -287,27 +287,41 @@ function computeUvAtlasUtilization(
       const maxU = Math.max(u1, u2);
       const minV = Math.min(v1, v2);
       const maxV = Math.max(v1, v2);
+      if (!Number.isFinite(minU) || !Number.isFinite(maxU) || !Number.isFinite(minV) || !Number.isFinite(maxV)) continue;
       if (maxU - minU < 1e-4 || maxV - minV < 1e-4) continue;
 
-      const px0 = Math.floor((minU / uvW) * imgW);
-      const px1 = Math.ceil((maxU / uvW) * imgW);
-      const py0 = Math.floor((minV / uvH) * imgH);
-      const py1 = Math.ceil((maxV / uvH) * imgH);
-
-      const startX = repeat ? px0 : Math.max(0, px0);
-      const endX = repeat ? Math.min(px1, px0 + imgW) : Math.min(imgW, px1);
-      const startY = repeat ? py0 : Math.max(0, py0);
-      const endY = repeat ? Math.min(py1, py0 + imgH) : Math.min(imgH, py1);
-
-      for (let y = startY; y < endY; y++) {
-        const wy = repeat ? ((y % imgH) + imgH) % imgH : y;
-        const row = wy * imgW;
-        for (let x = startX; x < endX; x++) {
-          const wx = repeat ? ((x % imgW) + imgW) % imgW : x;
-          const idx = row + wx;
-          if (covered[idx] === 0) {
-            covered[idx] = 1;
-            coveredCount++;
+      if (repeat) {
+        const spanU = maxU - minU;
+        const spanV = maxV - minV;
+        const normU = ((minU % uvW) + uvW) % uvW;
+        const normV = ((minV % uvH) + uvH) % uvH;
+        const baseX = Math.floor((normU / uvW) * imgW);
+        const baseY = Math.floor((normV / uvH) * imgH);
+        const lenX = spanU >= uvW ? imgW : Math.min(imgW, Math.max(0, Math.ceil(((normU + spanU) / uvW) * imgW) - baseX));
+        const lenY = spanV >= uvH ? imgH : Math.min(imgH, Math.max(0, Math.ceil(((normV + spanV) / uvH) * imgH) - baseY));
+        for (let dy = 0; dy < lenY; dy++) {
+          const row = ((baseY + dy) % imgH) * imgW;
+          for (let dx = 0; dx < lenX; dx++) {
+            const idx = row + ((baseX + dx) % imgW);
+            if (covered[idx] === 0) {
+              covered[idx] = 1;
+              coveredCount++;
+            }
+          }
+        }
+      } else {
+        const startX = Math.max(0, Math.floor((minU / uvW) * imgW));
+        const endX = Math.min(imgW, Math.ceil((maxU / uvW) * imgW));
+        const startY = Math.max(0, Math.floor((minV / uvH) * imgH));
+        const endY = Math.min(imgH, Math.ceil((maxV / uvH) * imgH));
+        for (let y = startY; y < endY; y++) {
+          const row = y * imgW;
+          for (let x = startX; x < endX; x++) {
+            const idx = row + x;
+            if (covered[idx] === 0) {
+              covered[idx] = 1;
+              coveredCount++;
+            }
           }
         }
       }

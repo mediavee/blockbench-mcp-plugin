@@ -226,14 +226,14 @@ interface IRaster {
 
 const EPS = 1e-6;
 
-/** Infers the smallest power-of-two texel density (1, 2, 4, 8) that snaps packed fractional UVs onto whole image pixels. */
+/** Infers the smallest supported texel density that snaps packed fractional UVs onto whole image pixels. */
 export function inferUvTexelDensity(
   uvRects: readonly (readonly [number, number, number, number])[],
   uvSize: { width: number; height: number },
   maxDim = 2048,
 ): number {
   if (uvRects.length === 0) return 1;
-  for (const d of [1, 2, 4, 8]) {
+  for (const d of [1, 2, 3, 4, 6, 8, 12, 16]) {
     if (uvSize.width * d > maxDim || uvSize.height * d > maxDim) break;
     let fits = true;
     for (const uv of uvRects) {

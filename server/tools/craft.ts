@@ -238,24 +238,32 @@ function toLayoutOptions(input: z.output<typeof nestedLayoutSchema>): ILayoutUvO
   };
 }
 
-function buildDesktopPackInput(targetTexture: Texture | undefined): { cubes: IPackCube[]; meshes: IPackMesh[] } {
+function buildDesktopPackInput(targetTexture: Texture | undefined, mode: ILayoutUvOptions["mode"]): { cubes: IPackCube[]; meshes: IPackMesh[] } {
   const cubes: IPackCube[] = (Cube.all ?? []).flatMap((cube): IPackCube[] => {
+    let hasOtherTexture = false;
     const faces = Object.fromEntries(
       CUBE_FACES.flatMap((faceName) => {
         const face = cube.faces[faceName];
         if (!face) return [];
         const enabled = faceMatchesTexture(face, targetTexture);
+        if (!enabled && face.texture !== null && face.texture !== undefined && face.texture !== false && face.texture !== "") {
+          hasOtherTexture = true;
+        }
         return [[faceName, { uv: [face.uv[0], face.uv[1], face.uv[2], face.uv[3]] as [number, number, number, number], rotation: face.rotation, enabled }]];
       }),
     );
     if (!Object.values(faces).some((f) => f.enabled)) return [];
+    if (hasOtherTexture && mode === "box") {
+      throw new Error(`Cube "${cube.name}" uses multiple textures and cannot be packed in box UV mode for a single texture; use mode "per_face" instead.`);
+    }
+    const boxUv = hasOtherTexture ? false : Boolean(cube.box_uv);
     return [
       {
         id: cube.uuid,
         name: cube.name,
         from: vec3Of(cube.from),
         to: vec3Of(cube.to),
-        boxUv: Boolean(cube.box_uv),
+        boxUv,
         uvOffset: [cube.uv_offset?.[0] ?? 0, cube.uv_offset?.[1] ?? 0],
         mirrorUv: Boolean(cube.mirror_uv),
         faces,
@@ -293,6 +301,13 @@ function applyDesktopLayoutToScene(
       cube.uv_offset = [packed.uvOffset?.[0] ?? 0, packed.uvOffset?.[1] ?? 0];
       cube.mirror_uv = packed.mirrorUv === true;
       cube.autouv = 0;
+      // Sync face.uv rectangles immediately so same-transaction painting reads the new box UV positions before Canvas.updateAll().
+      for (const [faceName, next] of Object.entries(packed.faces)) {
+        const face = cube.faces[faceName as CubeFaceName];
+        if (!face) continue;
+        face.uv = [next.uv[0], next.uv[1], next.uv[2], next.uv[3]];
+        face.rotation = 0;
+      }
     } else {
       if (cube.box_uv && Format.optional_box_uv) cube.setUVMode?.(false);
       cube.box_uv = false;
@@ -393,7 +408,7 @@ export function registerCraftTools(): void {
           height: texture?.getUVHeight?.() ?? Project.texture_height ?? 16,
         };
         const currentImage = texture && args.remap_pixels ? readCanvasRgba(texture) : undefined;
-        const input = buildDesktopPackInput(texture);
+        const input = buildDesktopPackInput(texture, args.mode);
         const result = layoutUv(
           {
             ...input,
@@ -465,7 +480,7 @@ export function registerCraftTools(): void {
         let image: IRgbaBuffer | undefined = texture && args.base === "keep" ? readCanvasRgba(texture) : undefined;
 
         if (doLayout) {
-          const input = buildDesktopPackInput(texture);
+          const input = buildDesktopPackInput(texture, layoutOpts.mode);
           layoutResult = layoutUv(
             {
               ...input,
@@ -491,15 +506,17 @@ export function registerCraftTools(): void {
             : { width, height, data: new Uint8Array(width * height * 4) };
 
         const elementsBefore: OutlinerElement[] = [...(Cube.all ?? []), ...(Mesh.all ?? [])];
-        const createdTextures: Texture[] = [];
-        const trackedTextures: Texture[] = texture ? [texture] : createdTextures;
-        const aspects: UndoAspects = {
+        const trackedTextures: Texture[] = texture ? [texture] : [];
+        const trackedGroups: TextureGroup[] = [];
+        // `texture_groups` is a native runtime Undo aspect omitted from blockbench-types.
+        const aspects = {
           elements: elementsBefore,
           uv_only: true,
           uv_mode: true,
           textures: trackedTextures,
+          texture_groups: trackedGroups,
           bitmap: true,
-        };
+        } as UndoAspects;
 
         let paintResult!: ReturnType<typeof paintTexture>;
         let pbrUrls: { normal: string; mer: string } | undefined;
@@ -529,7 +546,7 @@ export function registerCraftTools(): void {
           if (!texture) {
             const name = args.texture_name ?? `${Project.name || "model"}.png`;
             texture = new Texture({ name, width, height });
-            createdTextures.push(texture);
+            trackedTextures.push(texture);
             texture.fromDataURL(finalColorUrl);
             texture.add(false);
             for (const cube of Cube.all ?? []) {
@@ -545,16 +562,28 @@ export function registerCraftTools(): void {
 
           if (pbrUrls && typeof TextureGroup === "function") {
             const stem = (texture.name || "material").replace(/\.png$/i, "");
-            const group = new TextureGroup({ name: `${stem}_material`, is_material: true }).add();
+            const existingGroup = (typeof TextureGroup.all !== "undefined" ? TextureGroup.all : []).find(
+              (g) => g.uuid === texture!.group && g.is_material,
+            );
+            const group = existingGroup ?? new TextureGroup({ name: `${stem}_material`, is_material: true }).add();
+            if (!existingGroup) trackedGroups.push(group);
             texture.group = group.uuid;
             texture.pbr_channel = "color";
-            const normalTex = new Texture({ name: `${stem}_normal.png`, width, height, group: group.uuid, pbr_channel: "normal" });
-            normalTex.fromDataURL(pbrUrls.normal);
-            normalTex.add(false);
-            const merTex = new Texture({ name: `${stem}_mer.png`, width, height, group: group.uuid, pbr_channel: "mer" });
-            merTex.fromDataURL(pbrUrls.mer);
-            merTex.add(false);
-            createdTextures.push(normalTex, merTex);
+            const allTextures = Texture.all ?? [];
+            const upsertPbrChannel = (channel: "normal" | "mer", url: string): void => {
+              const existing = allTextures.find((t) => t.group === group.uuid && t.pbr_channel === channel);
+              if (existing) {
+                if (!trackedTextures.includes(existing)) trackedTextures.push(existing);
+                existing.fromDataURL(url);
+                return;
+              }
+              const created = new Texture({ name: `${stem}_${channel}.png`, width, height, group: group.uuid, pbr_channel: channel });
+              created.fromDataURL(url);
+              created.add(false);
+              trackedTextures.push(created);
+            };
+            upsertPbrChannel("normal", pbrUrls.normal);
+            upsertPbrChannel("mer", pbrUrls.mer);
           }
 
           Canvas.updateAll();

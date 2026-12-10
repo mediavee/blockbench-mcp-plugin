@@ -377,8 +377,8 @@ export function layoutUv(input: ILayoutUvInput, options: ILayoutUvOptions = {}):
     );
   }
 
-  // Apply placements.
-  const cubes: Record<string, ICubeLayout> = {};
+  // Apply placements (null-prototype maps prevent arbitrary element/face IDs from polluting Object.prototype).
+  const cubes: Record<string, ICubeLayout> = Object.create(null);
   const shared: ISharedIsland[] = [];
   let moved = 0;
   const toUv = (island: IPackedIsland): UvRect => [island.x / density, island.y / density, (island.x + island.w) / density, (island.y + island.h) / density];
@@ -435,16 +435,20 @@ export function layoutUv(input: ILayoutUvInput, options: ILayoutUvOptions = {}):
     }
     cubes[cube.id] = { boxUv: false, faces };
   }
-  const meshes: ILayoutUvResult["meshes"] = {};
+  const meshes: ILayoutUvResult["meshes"] = Object.create(null);
   for (const [id, island] of meshIslandsById) {
     const placed = atlas.placed.get(id);
     if (!placed) continue;
     const du = placed.x / density - island.minU;
     const dv = placed.y / density - island.minV;
     if (Math.abs(du) > EPSILON || Math.abs(dv) > EPSILON) moved++;
-    const byFace = (meshes[island.mesh.id] ??= {});
+    const byFace = (meshes[island.mesh.id] ??= Object.create(null));
     for (const face of island.faces) {
-      byFace[face.key] = Object.fromEntries(face.vertices.flatMap((vertex) => (face.uv[vertex] ? [[vertex, [face.uv[vertex][0] + du, face.uv[vertex][1] + dv]]] : [])));
+      const uvMap: Record<string, [number, number]> = Object.create(null);
+      for (const vertex of face.vertices) {
+        if (face.uv[vertex]) uvMap[vertex] = [face.uv[vertex][0] + du, face.uv[vertex][1] + dv];
+      }
+      byFace[face.key] = uvMap;
     }
   }
 
