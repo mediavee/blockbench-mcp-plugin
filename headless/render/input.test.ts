@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelStore } from "../document/store";
 import { creatureModel } from "../test-fixtures";
-import { writeRenderInput } from "./input";
+import { hasOnlySafeTextures, writeRenderInput } from "./input";
 
 const ONE_PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const PNG_2X4 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAAECAYAAACk7+45AAAAFklEQVR4nGP838Dwn4GBgYEJRGBnAABUcQKGuqbVnwAAAABJRU5ErkJggg==";
@@ -45,6 +45,8 @@ describe("render input", () => {
     await Bun.write(modelPath, JSON.stringify(doc));
 
     const input = await writeRenderInput(new ModelStore({ roots: [root] }), modelPath, join(root, "scratch"));
+    expect(input.direct).toBe(false);
+    expect(input.modelKey).toContain(modelPath);
     const text = await Bun.file(input.path).text();
     const copy = JSON.parse(text) as { textures: Record<string, unknown>[]; elements: unknown[] };
     expect(text).not.toContain(PNG_2X4);
@@ -67,5 +69,30 @@ describe("render input", () => {
 
     await input.dispose();
     expect(await readdir(join(root, "scratch"))).toEqual([]);
+  });
+
+  test("uses zero-copy direct path when all textures are embedded or empty", async () => {
+    const embedded = `data:image/png;base64,${ONE_PIXEL}`;
+    const doc = {
+      ...creatureModel(),
+      textures: [{ uuid: crypto.randomUUID(), name: "skin", source: embedded }],
+    };
+    expect(hasOnlySafeTextures(doc)).toBe(true);
+    const modelPath = join(root, "clean.bbmodel");
+    await Bun.write(modelPath, JSON.stringify(doc));
+
+    const scratch = join(root, "scratch");
+    const store = new ModelStore({ roots: [root] });
+    const snapshot = await store.read("clean.bbmodel");
+    const input = await writeRenderInput(store, snapshot.path, scratch, { doc: snapshot.doc as Record<string, unknown>, revision: snapshot.revision });
+    expect(input.direct).toBe(true);
+    expect(input.path).toBe(snapshot.path);
+    expect(input.modelKey).toBe(`${snapshot.path}:${snapshot.revision}`);
+    expect(input.warnings).toEqual([]);
+    // Scratch directory should never even be created on the zero-copy path.
+    expect(await Bun.file(scratch).exists()).toBe(false);
+    await input.dispose();
+    // Original model must remain untouched on disk after dispose().
+    expect(await Bun.file(modelPath).exists()).toBe(true);
   });
 });

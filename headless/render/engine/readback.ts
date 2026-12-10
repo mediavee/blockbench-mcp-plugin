@@ -4,9 +4,12 @@
  */
 export function packRows(bytes: Uint8Array, width: number, height: number): Uint8Array {
   const rowBytes = width * 4;
-  const stride = Math.ceil(rowBytes / 256) * 256;
+  const stride = (rowBytes + 255) & ~255;
   if (stride === rowBytes) return bytes.subarray(0, rowBytes * height);
   const packed = new Uint8Array(rowBytes * height);
-  Array.from({ length: height }, (_, y) => packed.set(bytes.subarray(y * stride, y * stride + rowBytes), y * rowBytes));
+  for (let y = 0; y < height; y++) {
+    const src = y * stride;
+    packed.set(bytes.subarray(src, src + rowBytes), y * rowBytes);
+  }
   return packed;
 }
