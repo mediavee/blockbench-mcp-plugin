@@ -94,6 +94,8 @@ interface IToolDefinition {
   inputSchema: Record<string, z.ZodType>;
   /** Complete schema used by the SDK to validate and parse incoming calls. */
   parameterSchema: z.ZodType;
+  publishedSchema?: Record<string, unknown>;
+  available?: boolean;
   outputSchema?: Record<string, z.ZodType> | z.ZodType;
   execute: (args: Record<string, unknown>, context?: IToolContext) => Promise<ToolResult>;
   annotations?: IToolAnnotations;
@@ -206,10 +208,11 @@ export function createTool<T extends z.ZodType>(
     },
   };
   toolDefinitions[name] = toolDef;
+  toolDef.available = isToolAvailable(name);
   tools[name] = {
     name,
     description: toolDef.title,
-    enabled: isToolAvailable(name),
+    enabled: toolDef.available,
     status,
     plugin: tool.plugin,
   };
@@ -314,7 +317,7 @@ function installSchemaPublishingHandler(server: McpServer): void {
         name,
         title: definition.title,
         description: definition.description,
-        inputSchema: publishedInputSchema(definition.parameterSchema),
+        inputSchema: definition.publishedSchema ??= publishedInputSchema(definition.parameterSchema),
         annotations: definition.annotations,
         execution: { taskSupport: "forbidden" as const },
       })),
@@ -343,19 +346,22 @@ export function isToolAvailable(name: string): boolean {
  * effective enabled state changes. UI metadata reflects that same state.
  */
 export function refreshToolAvailability(): void {
-  Object.keys(toolDefinitions).forEach(name => {
-    const enabled = isToolAvailable(name);
-    if (tools[name]) tools[name].enabled = enabled;
-    serverTools.forEach(registrations => {
-      const registration = registrations.get(name);
-      if (!registration || registration.enabled === enabled) return;
-      if (enabled) {
-        registration.enable();
-        return;
-      }
-      registration.disable();
-    });
-  });
+  for (const name of Object.keys(toolDefinitions)) {
+    updateToolAvailability(name, toolDefinitions[name], isToolAvailable(name));
+  }
+}
+
+function updateToolAvailability(name: string, definition: IToolDefinition, enabled: boolean): void {
+  const metadata = tools[name];
+  if (metadata && metadata.enabled !== enabled) metadata.enabled = enabled;
+  if (definition.available === enabled) return;
+  definition.available = enabled;
+  for (const registrations of serverTools.values()) {
+    const registration = registrations.get(name);
+    if (!registration || registration.enabled === enabled) continue;
+    if (enabled) registration.enable();
+    else registration.disable();
+  }
 }
 
 function registerToolOnServer(server: McpServer, name: string, definition: IToolDefinition): void {
@@ -401,7 +407,9 @@ function registerToolOnServer(server: McpServer, name: string, definition: ITool
   });
   registrations.set(name, registration);
   installSchemaPublishingHandler(server);
-  if (!isToolAvailable(name)) registration.disable();
+  const enabled = isToolAvailable(name);
+  updateToolAvailability(name, definition, enabled);
+  if (!enabled && registration.enabled) registration.disable();
 }
 
 /**

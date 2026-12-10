@@ -38,6 +38,24 @@ describe("compileBedrockGeometry (port of Blockbench's bedrock codec)", () => {
     expect(main?.cubes?.[0]).toMatchObject({ origin: [-2, 12, 0], pivot: [-1.5, 12, 1.5], rotation: [-10, -20, 30] });
   });
 
+  test("children of omitted groups refer to the nearest emitted bone or become roots", () => {
+    const original = applyOperations(creatureModel(), operationSchema.array().parse([
+      { op: "add_group", name: "omitted", parent: "body" },
+      { op: "add_group", name: "attached", parent: "omitted" },
+      { op: "add_cube", name: "attached_cube", parent: "attached", from: [0, 0, 0], to: [1, 1, 1] },
+      { op: "add_group", name: "omitted_root" },
+      { op: "add_group", name: "new_root", parent: "omitted_root" },
+      { op: "add_cube", name: "root_cube", parent: "new_root", from: [0, 0, 0], to: [1, 1, 1] },
+    ])).doc;
+    const doc = { ...original, groups: original.groups.map((group) => ["attached", "new_root"].includes(group.name) ? { ...group, export: false } : group) };
+    const [model] = compileBedrockGeometry(doc, { exportEmptyGroups: false }).geometry["minecraft:geometry"] as { bones: { name: string; parent?: string }[] }[];
+    expect(model.bones.find((bone) => bone.name === "attached")?.parent).toBe("body");
+    expect(model.bones.find((bone) => bone.name === "new_root")).toBeDefined();
+    expect(model.bones.find((bone) => bone.name === "new_root")?.parent).toBeUndefined();
+    expect(model.bones.map((bone) => bone.name)).not.toContain("omitted");
+    expect(model.bones.map((bone) => bone.name)).not.toContain("omitted_root");
+  });
+
   test("box-UV cubes export uv_offset and picks the Blockbench format version", () => {
     const doc = applyOperations({ ...creatureModel(), meta: { format_version: "5.0", model_format: "bedrock", box_uv: true } }, operationSchema.array().parse([
       { op: "add_cube", name: "tail", from: [-1, 8, 6], to: [1, 10, 10], parent: "body", uv_offset: [32, 0] },

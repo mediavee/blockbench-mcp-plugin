@@ -67,6 +67,101 @@ describe("compileBedrockAnimations (port of Blockbench's Bedrock animation codec
     });
   });
 
+  test("exports particle, sound, and timeline effects in the Bedrock 1.8 fields", () => {
+    const doc = creatureModel(true);
+    const clip = doc.animations![0];
+    clip.animators = {
+      effects: {
+        name: "Effects",
+        type: "effect",
+        keyframes: [
+          { uuid: "p1", time: 0.25, channel: "particle", interpolation: "linear", data_points: [
+            { effect: "smoke", locator: "mouth", script: "v.amount = 2", bind_to_actor: false, file: "particles/smoke.json" },
+            { effect: "spark", bind_to_actor: true },
+          ] },
+          { uuid: "p2", time: 1, channel: "particle", interpolation: "linear", data_points: [{ effect: "dust" }] },
+          { uuid: "s1", time: 0.25, channel: "sound", interpolation: "linear", data_points: [{ effect: "roar", file: "roar.ogg" }] },
+          { uuid: "t1", time: 0.25, channel: "timeline", interpolation: "linear", data_points: [{ script: "v.hit = 1\n/playanimation @s idle\n ; ." }] },
+        ],
+      },
+    };
+    const { animation } = compileBedrockAnimations(doc);
+    expect((animation.animations as Record<string, unknown>)[clip.name]).toMatchObject({
+      particle_effects: {
+        "0.25": [{ effect: "smoke", locator: "mouth", pre_effect_script: "v.amount = 2;", bind_to_actor: false }, { effect: "spark" }],
+        "1.0": { effect: "dust" },
+      },
+      sound_effects: { "0.25": { effect: "roar" } },
+      timeline: { "0.25": ["v.hit = 1;", "/playanimation @s idle"] },
+    });
+  });
+
+  test("keeps authored times when snapping or four-decimal rounding would overwrite keys", () => {
+    const doc = creatureModel(true);
+    const clip = doc.animations![0];
+    clip.snapping = 4;
+    const [group] = doc.groups;
+    clip.animators = {
+      [group.uuid]: { name: group.name, type: "bone", keyframes: [
+        keyframe("a", 0.241, "scale", [1, 1, 1]),
+        keyframe("b", 0.249, "scale", [2, 2, 2]),
+        keyframe("c", 0.24901, "scale", [3, 3, 3]),
+        keyframe("d", 0.51, "scale", [4, 4, 4]),
+      ] },
+    };
+    const { animation } = compileBedrockAnimations(doc);
+    const clips = animation.animations as Record<string, ICompiledAnimation>;
+    expect(clips[clip.name].bones?.[group.name]?.scale).toEqual({
+      "0.241": [1, 1, 1],
+      "0.249": [2, 2, 2],
+      "0.24901": [3, 3, 3],
+      "0.5": [4, 4, 4],
+    });
+  });
+
+  test.each([8, undefined])("bakes the true curve using both time and value handles at snapping %s", (snapping) => {
+    const doc = creatureModel(true);
+    const clip = doc.animations![0];
+    clip.snapping = snapping;
+    const [group] = doc.groups;
+    clip.animators = {
+      [group.uuid]: { name: group.name, type: "bone", keyframes: [
+        { ...keyframe("a", 0, "rotation", [0, 0, 0], "bezier"),
+          bezier_right_time: [0, 1 / 3, 0], bezier_right_value: [8, 8, 8] },
+        { ...keyframe("b", 1, "rotation", [0, 0, 0], "bezier"),
+          bezier_left_time: [-1, -1 / 3, -1], bezier_left_value: [4, 4, 4] },
+      ] },
+    };
+    const { animation } = compileBedrockAnimations(doc);
+    const clips = animation.animations as Record<string, ICompiledAnimation>;
+    const values = clips[clip.name].bones?.[group.name]?.rotation as Record<string, number[]>;
+    expect(Object.keys(values)).toHaveLength((snapping ?? 24) + 1);
+    // X and Z have time = t³, while Y has time = t.
+    const [x, y, z] = values["0.125"];
+    expect(x).toBeCloseTo(-4.5, 6);
+    expect(y).toBeCloseTo(-2.4609375, 6);
+    expect(z).toBeCloseTo(4.5, 6);
+  });
+
+  test("retains a step leading into a Bezier keyframe", () => {
+    const doc = creatureModel(true);
+    const clip = doc.animations![0];
+    clip.snapping = 4;
+    const [group] = doc.groups;
+    clip.animators = {
+      [group.uuid]: { name: group.name, type: "bone", keyframes: [
+        keyframe("a", 0, "position", [1, 2, 3], "step"),
+        keyframe("b", 0.5, "position", [4, 5, 6], "bezier"),
+        keyframe("c", 1, "position", [7, 8, 9]),
+      ] },
+    };
+    const clips = compileBedrockAnimations(doc).animation.animations as Record<string, ICompiledAnimation>;
+    const values = clips[clip.name].bones?.[group.name]?.position as Record<string, unknown>;
+    expect(values["0.25"]).toBeUndefined();
+    expect(values["0.5"]).toEqual({ pre: [-1, 2, 3], post: [-4, 5, 6] });
+    expect(values["0.75"]).toBeDefined();
+  });
+
   test("selects by UUID and reports unknown animation references", () => {
     const doc = creatureModel(true);
     const animation = doc.animations?.[0];

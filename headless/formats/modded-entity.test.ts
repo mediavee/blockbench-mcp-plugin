@@ -188,6 +188,31 @@ describe("compileModdedEntity (port of Blockbench's modded_entity codec)", () =>
     expect(compile("1.15").code).toContain("private final ModelRenderer fin_r1;");
   });
 
+  test.each(["1.17", "1.17_yarn"] as const)("%s links children to exported ancestors and keeps their relative pivots", (template) => {
+    const original = riggedModel();
+    const [body] = original.outliner;
+    if (typeof body === "string") throw new Error("Missing body group.");
+    const doc = bbmodelSchema.parse({
+      ...original,
+      groups: [...original.groups, { uuid: "g-hidden", name: "hidden", origin: [7, 21, 9], export: false }],
+      outliner: [{ ...body, children: body.children.map((entry) => typeof entry !== "string" && entry.uuid === "g-head"
+        ? { uuid: "g-hidden", children: [entry] }
+        : entry) }, ...original.outliner.slice(1)],
+    });
+    const nested = compile(template, doc);
+    expect(nested.code).toContain('this.head = this.body.getChild("head");');
+    expect(nested.code).toMatch(/head = body\.(addOrReplaceChild|addChild)\("head"/);
+    expect(nested.code).toMatch(/(?:PartPose\.offsetAndRotation|ModelTransform\.of)\(0.0F, -12.0F, 0.0F,/);
+    expect(nested.code).not.toContain("hidden");
+
+    doc.groups.find((group) => group.uuid === "g-body")!.export = false;
+    const rooted = compile(template, doc);
+    expect(rooted.code).toContain('this.head = root.getChild("head");');
+    expect(rooted.code).toMatch(/(?:PartPose\.offsetAndRotation|ModelTransform\.of)\(0.0F, 0.0F, 0.0F,/);
+    expect(rooted.code).not.toContain("hidden");
+    expect(rooted.code).not.toContain('getChild("body")');
+  });
+
   test("keeps Blockbench's bone order and indentation (1.12 constructor body)", () => {
     const { code } = compile("1.12");
     const body = code.slice(code.indexOf("\t\tbody = new"), code.indexOf("\n\t}\n"));

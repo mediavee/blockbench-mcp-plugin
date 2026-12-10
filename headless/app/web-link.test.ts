@@ -143,6 +143,27 @@ describe("buildWebAppLinks tiers", () => {
     expect(links.note).toMatch(/blockbench_launch/);
   });
 
+  test("the oversized-image shortcut preserves exact reported lengths and geometry links", async () => {
+    const oversized = {
+      ...model(`data:image/png;base64,${"A+/".repeat(12_000)}==`),
+      textures: [
+        { name: "skin.png", source: `data:image/png;base64,${"A+/".repeat(12_000)}==` },
+        { source: "a".repeat(16_383) + "🦦" + tricky + "\ud800" },
+        { source: "data:image/png;base64,A==\n", path: "omitted" },
+      ],
+    };
+    const name = "chair.bbmodel";
+    const full = webAppUrl(JSON.stringify(prepareModelForWeb(oversized, false)), name);
+    const geometry = webAppUrl(JSON.stringify(prepareModelForWeb(oversized, true)), name);
+    const links = await buildWebAppLinks(oversized, name, options({ browserMax: 10_000 }));
+    expect(links.length).toBe(full.length);
+    expect(links.geometry_url).toBe(geometry);
+    expect(links.launcher).toBeUndefined();
+
+    const inline = await buildWebAppLinks(oversized, name, options({ browserMax: 10_000, inlineMax: full.length }));
+    expect(inline).toEqual({ url: full, length: full.length });
+  });
+
   test("launchers of same-named files in different folders do not collide", async () => {
     const heavy = model(`data:image/png;base64,${"A".repeat(20_000)}`);
     const a = await buildWebAppLinks(heavy, "chair.bbmodel", options(), "/one/chair.bbmodel");
