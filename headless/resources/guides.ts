@@ -16,14 +16,18 @@ Follow this fast loop to produce studio-grade models in minimal tool calls:
    - \`java_block\`: blocks/items (-16..32, origin centered at [8, 0, 8], group rotation forbidden).
    - \`bedrock\` / \`geckolib_model\`: articulated mobs, props, blocks with bones (origin at [0, 0, 0], front is -Z).
    - \`free\`: generic 3D with arbitrary meshes, lathe profiles, sweeps, and PBR.
-2. **Authentic Minecraft Silhouette & Zero-Mixel Grid**:
-   - Give every creature, prop, or block an unmistakable **Minecraft / Vanilla+ feel**: bold, chunky, expressive proportions (like Mojang's Iron Golem, Warden, Breeze, or Sniffer) — broad hero torso, thick hanging arms or sturdy stance, oversized iconic facial features (heavy brow, nose/snout, deep-set glowing eyes, wide ears/horns), and clear negative space between limbs and torso.
-   - **Zero mixels (strict pixel grid)**: keep cube sizes to whole integers (\`[8, 8, 8]\`, \`[4, 12, 4]\`, \`[18, 12, 11]\`) and default to **\`texel_density: 1\`** (16 px per Minecraft block) so every texel has identical real-world size across the entire model. Avoid sub-unit fractional dimensions (\`1.3\`, \`0.7\`) that cause warped pixels and fiddly visual clutter.
-   - Pair **primary mass** (torso, head, main hull), **secondary forms** (broad shoulders, chunky fists, stepped hoods, thick angled ears/horns on clean \`15° / 22.5° / 45°\` tilts), and **tertiary accents** (bold clasps, tusks, rivets, core crystals — always >= 1u thick).
+2. **Authentic Minecraft Silhouette, Proportions & Zero-Mixel Grid**:
+   - Give every character, creature, prop, or block an unmistakable **Minecraft / Minecraft Dungeons / Vanilla+ feel** tailored to its archetype:
+     - **Humanoids & NPCs**: anchor on classic Minecraft proportions (\`8×8×8\` head, \`8×12×4\` torso, \`4×12×4\` arms/legs, \`~32u\` tall; scale cleanly for agile scouts vs heavy brutes/bosses) so torsos stay athletic and heads never feel oversized/chibi.
+     - **Creatures, bosses & props**: use bold, expressive proportions with clear negative space and a clean three-tier scale hierarchy (primary mass, secondary structural forms on clean \`15° / 22.5° / 45°\` tilts, tertiary accents).
+   - **Second-layer clothing & hair via \`inflate\` (\`0.25–0.5\`)**: build jackets, tunics, sleeves, hoods, scarves, boots, gloves, and hair fringes as thin Minecraft second-layer shells using \`inflate: 0.25–0.5\` over the base limb/torso cube — avoid wrapping every limb in bulky \`1–2u\` bricks that turn silhouettes into puffy toys. Reserve thick \`1–2u\` plates for genuinely heavy pauldrons, buckles, helmets, or shields.
+   - **Flat \`0\`-thickness alpha planes + pixel-art restraint**: use \`0\`-thickness planes (\`from[axis] === to[axis]\`) and crisp pixel-art texture detail for thin shapes (blades, feathers, cloak hems, brows, foliage, straps, filigree) instead of stair-stepping \`1×1\` voxel lumps.
+   - **Zero mixels (strict pixel grid)**: keep solid cube sizes to whole integers (\`[8, 8, 8]\`, \`[8, 12, 4]\`, \`[4, 12, 4]\`) and default to **\`texel_density: 1\`** (16 px per Minecraft block) so every texel has identical real-world size. Avoid fractional solid dimensions (\`1.3\`, \`0.7\`) that cause warped mixels.
    - Build only the left half (\`*_l\`), then use \`mirror\` for guaranteed mathematical symmetry.
    - Use \`add_stack\`, \`add_profile\` (lathe), \`add_sweep\` (with \`rig: true\` for tails/horns), \`duplicate\` (linear or \`full_circle: true\` radial rings), and \`attach\` (flush or \`seat: 0.25\` contact) instead of manual coordinate math.
-3. **Rig & pivots**:
+3. **Rig, pivots & clean joints**:
    - Place every bone pivot at its physical joint using \`auto_pivot\` (\`rule: "joint"\`) or \`attach { auto_pivot: true }\`. Never leave a head or limb pivoted at \`[0, 0, 0]\`.
+   - Seat adjacent two-segment limb bones (shoulders, elbows, hips, knees) cleanly together without leaving puppet-like gaps — the geometry and animation gates automatically allow natural direct parent-child joint seating, \`inflate\` clothing seams, and rotational limb bends while still catching real collisions.
 4. **UV layout & texel density**:
    - Pack UVs cleanly with \`layout_uv\` (inside \`bbmodel_edit\` or \`bbmodel_layout_uv\`). Enable \`share: { identical: true, mirrored: true }\` to keep atlas compact and texel density uniform.
 5. **Procedural studio pixel art + 3D AO**:

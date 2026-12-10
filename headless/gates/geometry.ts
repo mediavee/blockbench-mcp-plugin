@@ -305,8 +305,37 @@ export function materialOf(element: IElement, key: MaterialKey): string {
   return "none";
 }
 
+/** Returns `{ childGroup, parentGroup }` if one group is the direct parent of the other, else `null`. */
+export function directParentChildGroup(
+  index: IModelIndex,
+  groupA: string | null,
+  groupB: string | null,
+): { childGroup: string; parentGroup: string } | null {
+  if (!groupA || !groupB || groupA === groupB) return null;
+  if (index.placement.get(groupA)?.parent === groupB) return { childGroup: groupA, parentGroup: groupB };
+  if (index.placement.get(groupB)?.parent === groupA) return { childGroup: groupB, parentGroup: groupA };
+  return null;
+}
+
+/** Non-negative cube inflate margin (`0` for meshes or uninflated cubes). */
+export function elementInflate(element: IElement | undefined): number {
+  return element && isCube(element) ? Math.max(0, element.inflate ?? 0) : 0;
+}
+
+/** Max distance from a child joint pivot to each OBB for an overlap to count as a joint socket. */
+export const JOINT_PIVOT_RADIUS = 1.5;
+
+/** Caps the combined 2nd-layer clothing `inflate` margin subtracted when measuring core penetration. */
+export const MAX_CLOTHING_INFLATE_ALLOWANCE = 1.0;
+
+/** Core uninflated smallest extent of an OBB. */
+export function coreMinExtent(obb: IObb, inflate: number): number {
+  return Math.max(0, 2 * Math.min(...obb.halfExtents) - 2 * inflate);
+}
+
 /** Deep overlaps between parts of different groups (exact OBB 15-axis SAT + SAP). */
 function gateInterpenetration({ index, obbs, options }: IGateContext): IGateResult {
+  const transforms = groupTransforms(index, REST_POSE);
   const entries = [...obbs].map(([uuid, obb]) => {
     const element = index.elements.get(uuid);
     return {
@@ -316,6 +345,7 @@ function gateInterpenetration({ index, obbs, options }: IGateContext): IGateResu
       name: nodeName(index, uuid),
       group: ancestorsOf(index, uuid)[0] ?? null,
       material: element ? materialOf(element, options.materialKey) : "none",
+      inflate: elementInflate(element),
     };
   });
   const violations: IGateViolation[] = [];
@@ -325,7 +355,22 @@ function gateInterpenetration({ index, obbs, options }: IGateContext): IGateResu
     const sameMaterial = options.materialKey !== "none" && a.material === b.material;
     if (a.group === b.group || sameMaterial) continue;
     const depth = obbPenetrationDepth(a.obb, b.obb);
-    if (depth <= options.interpenetrationDepth) continue;
+    // Subtract modest 2nd-layer clothing inflate margins so flush base limbs wearing `inflate` shells do not false-positive.
+    const coreDepth = depth - Math.min(a.inflate + b.inflate, MAX_CLOTHING_INFLATE_ALLOWANCE);
+    if (coreDepth <= options.interpenetrationDepth) continue;
+
+    // Allow seated direct parent-child limb joints right at the child bone's pivot.
+    const joint = directParentChildGroup(index, a.group, b.group);
+    if (joint) {
+      const childOrigin = index.groups.get(joint.childGroup)?.origin ?? [0, 0, 0];
+      const pivotWorld = apply(transforms(joint.parentGroup), childOrigin);
+      if (pointToObbDistance(pivotWorld, a.obb) <= JOINT_PIVOT_RADIUS && pointToObbDistance(pivotWorld, b.obb) <= JOINT_PIVOT_RADIUS) {
+        const minCore = Math.min(coreMinExtent(a.obb, a.inflate), coreMinExtent(b.obb, b.inflate));
+        const maxJointSeating = Math.max(options.interpenetrationDepth, Math.min(1.0, 0.45 * minCore));
+        if (coreDepth <= maxJointSeating) continue;
+      }
+    }
+
     violations.push({
       message: `${a.name} and ${b.name} (different groups) interpenetrate by ${round(depth, 2)} units.`,
       targets: [a.name, b.name],

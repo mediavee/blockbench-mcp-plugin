@@ -347,7 +347,12 @@ function analyzeTextures(doc: IBBModel, includeHidden: boolean): ITextureCraft {
   let totalPixels = 0;
   let totalCoveredPixels = 0;
 
+  let colorTextureCount = 0;
   doc.textures.forEach((tex, texIdx) => {
+    // Auxiliary PBR maps (normal, mer, height) are sampled via the color texture's UVs;
+    // including them would pollute palette luminance and divide UV coverage by 3x.
+    if (tex.pbr_channel && tex.pbr_channel !== "color") return;
+    colorTextureCount++;
     const decoded = decodeEmbeddedTexture(tex);
     const img: IRgbaImage | undefined = decoded.image;
     if (!img || img.width === 0 || img.height === 0) return;
@@ -415,7 +420,7 @@ function analyzeTextures(doc: IBBModel, includeHidden: boolean): ITextureCraft {
   const aggP95 = percentile(allLums, 0.95);
 
   return {
-    texture_count: doc.textures.length,
+    texture_count: colorTextureCount,
     decoded_count: entries.length,
     unique_colors: allColors.size,
     luminance_p05: round(aggP05, 3),
