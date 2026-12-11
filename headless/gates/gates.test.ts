@@ -118,6 +118,28 @@ describe("geometry gates catch planted defects", () => {
     expect(violations(badCollision, "interpenetration").some((v) => v.targets.toSorted().join(",") === "lower_arm_l,torso")).toBe(true);
   });
 
+  test("interpenetration and animated_interpenetration allow scale-proportional socketed joints on giant bosses without gaps", () => {
+    const boss = edit(emptyModel("bedrock", "giant_boss", false, { width: 128, height: 128 }), [
+      { op: "add_group", name: "torso", origin: [0, 40, 0] },
+      { op: "add_cube", name: "chest", from: [-10, 50, -7], to: [10, 68, 7], parent: "torso" },
+      { op: "add_cube", name: "waist", from: [-7, 40, -6], to: [7, 50, 6], parent: "torso" },
+      // 12u-thick upper arm seated 3u inside the chest shoulder socket around a centered shoulder pivot.
+      { op: "add_group", name: "arm_l", origin: [10, 62, 0], parent: "torso" },
+      { op: "add_cube", name: "upper_arm_l", from: [7, 46, -6], to: [19, 66, 6], parent: "arm_l" },
+      // 8u-thick forearm telescoped 4u inside upper_arm_l (inset from east=19 to prevent Z-fighting, clear of chest=10).
+      { op: "add_group", name: "forearm_l", origin: [14.5, 48, 0], parent: "arm_l" },
+      { op: "add_cube", name: "lower_arm_l", from: [10.5, 30, -4.5], to: [18.5, 50, 4.5], parent: "forearm_l" },
+      { op: "add_animation", name: "animation.boss.swing", length: 1, loop: "loop" },
+      { op: "set_keyframe", animation: "animation.boss.swing", bone: "arm_l", channel: "rotation", time: 0, value: [-45, 0, 0] },
+      { op: "set_keyframe", animation: "animation.boss.swing", bone: "forearm_l", channel: "rotation", time: 0, value: [-95, 0, 0] },
+    ]);
+    expect(violations(boss, "interpenetration")).toEqual([]);
+    expect(violations(boss, "z_fighting")).toEqual([]);
+    expect(violations(boss, "rig_sanity")).toEqual([]);
+    const animGate = runAnimationGates(boss).results.find((r) => r.id === "animated_interpenetration")!;
+    expect(animGate.violations).toEqual([]);
+  });
+
   test("broken mirror, bidirectional orphan right, and mismatched group pivot", () => {
     const doc = edit(creatureModel(), [{ op: "update_node", target: "leg_front_l_cube", from: [2.5, 0, -5], to: [4.5, 6, -3] }]);
     expect(violations(doc, "mirror")[0]?.targets).toEqual(["leg_front_l_cube", "leg_front_r_cube"]);
@@ -302,6 +324,29 @@ describe("differential self-test", () => {
     const [interpenetration] = selfTestGeometryGates(lonely, {}, ["interpenetration"]);
     expect(interpenetration?.discriminates).toBeNull();
     expect(interpenetration?.impossible).toContain("different groups");
+  });
+
+  test("z_fighting injector skips invisible anchor cubes whose faces all have texture: null", () => {
+    const doc = edit(emptyModel("bedrock", "anchor_first", false, { width: 16, height: 16 }), [
+      {
+        op: "add_cube",
+        name: "hidden_anchor",
+        from: [-4, 0, -2],
+        to: [4, 4, 2],
+        faces: {
+          north: { texture: null },
+          south: { texture: null },
+          east: { texture: null },
+          west: { texture: null },
+          up: { texture: null },
+          down: { texture: null },
+        },
+      },
+      { op: "add_cube", name: "visible_torso", from: [-4, 4, -2], to: [4, 16, 2] },
+    ]);
+    const [result] = selfTestGeometryGates(doc, {}, ["z_fighting"]);
+    expect(result?.discriminates).toBe(true);
+    expect(result?.injected).toContain("visible_torso");
   });
 });
 

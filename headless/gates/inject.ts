@@ -137,10 +137,18 @@ const INJECTORS: Readonly<Record<GeometryGateId, (doc: IBBModel, options: IGeome
       const sx = Math.abs(cube.to[0] - cube.from[0]) + 2 * inflate;
       const sy = Math.abs(cube.to[1] - cube.from[1]) + 2 * inflate;
       const sz = Math.abs(cube.to[2] - cube.from[2]) + 2 * inflate;
-      // At least one face with area > 0.05.
-      return sx * sy > 0.05 || sy * sz > 0.05 || sx * sz > 0.05;
+      const faceAreas: readonly [string, number][] = [
+        ["north", sx * sy],
+        ["south", sx * sy],
+        ["east", sy * sz],
+        ["west", sy * sz],
+        ["up", sx * sz],
+        ["down", sx * sz],
+      ];
+      // Victim must have at least one visible (non-null texture) face with area > 0.05 so duplicating it creates real Z-fighting.
+      return faceAreas.some(([face, area]) => area > 0.05 && cube.faces[face]?.texture !== null);
     });
-    if (!victim) return { impossible: "The model has no placed cube with sufficient face area." };
+    if (!victim) return { impossible: "The model has no placed cube with a visible face of sufficient area." };
     const cloneUuid = crypto.randomUUID();
     const clone: ICube = {
       ...victim,
