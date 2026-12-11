@@ -322,7 +322,7 @@ export function elementInflate(element: IElement | undefined): number {
   return element && isCube(element) ? Math.max(0, element.inflate ?? 0) : 0;
 }
 
-/** Max distance from a child joint pivot to each OBB for an overlap to count as a joint socket. */
+/** Base minimum radius around a child joint pivot for an overlap to count as a joint socket. */
 export const JOINT_PIVOT_RADIUS = 1.5;
 
 /** Caps the combined 2nd-layer clothing `inflate` margin subtracted when measuring core penetration. */
@@ -331,6 +331,18 @@ export const MAX_CLOTHING_INFLATE_ALLOWANCE = 1.0;
 /** Core uninflated smallest extent of an OBB. */
 export function coreMinExtent(obb: IObb, inflate: number): number {
   return Math.max(0, 2 * Math.min(...obb.halfExtents) - 2 * inflate);
+}
+
+/** Largest full extent of an OBB (`2 * max(halfExtents)`). */
+export function obbMaxExtent(obb: IObb): number {
+  return 2 * Math.max(...obb.halfExtents);
+}
+
+/** Scale-aware joint-socket proximity check: pivot must lie near both OBBs relative to each OBB's own size. */
+export function isNearJointPivot(pivotWorld: Vec3, obbA: IObb, obbB: IObb): boolean {
+  const limitA = Math.max(JOINT_PIVOT_RADIUS, 0.35 * obbMaxExtent(obbA));
+  const limitB = Math.max(JOINT_PIVOT_RADIUS, 0.35 * obbMaxExtent(obbB));
+  return pointToObbDistance(pivotWorld, obbA) <= limitA && pointToObbDistance(pivotWorld, obbB) <= limitB;
 }
 
 /** Deep overlaps between parts of different groups (exact OBB 15-axis SAT + SAP). */
@@ -359,14 +371,14 @@ function gateInterpenetration({ index, obbs, options }: IGateContext): IGateResu
     const coreDepth = depth - Math.min(a.inflate + b.inflate, MAX_CLOTHING_INFLATE_ALLOWANCE);
     if (coreDepth <= options.interpenetrationDepth) continue;
 
-    // Allow seated direct parent-child limb joints right at the child bone's pivot.
+    // Allow scale-proportional joint emboitement/telescoping (up to 50% of core thickness) between direct parent-child bones at the joint pivot.
     const joint = directParentChildGroup(index, a.group, b.group);
     if (joint) {
       const childOrigin = index.groups.get(joint.childGroup)?.origin ?? [0, 0, 0];
       const pivotWorld = apply(transforms(joint.parentGroup), childOrigin);
-      if (pointToObbDistance(pivotWorld, a.obb) <= JOINT_PIVOT_RADIUS && pointToObbDistance(pivotWorld, b.obb) <= JOINT_PIVOT_RADIUS) {
+      if (isNearJointPivot(pivotWorld, a.obb, b.obb)) {
         const minCore = Math.min(coreMinExtent(a.obb, a.inflate), coreMinExtent(b.obb, b.inflate));
-        const maxJointSeating = Math.max(options.interpenetrationDepth, Math.min(1.0, 0.45 * minCore));
+        const maxJointSeating = Math.max(options.interpenetrationDepth, 0.5 * minCore);
         if (coreDepth <= maxJointSeating) continue;
       }
     }
@@ -913,10 +925,11 @@ function gateRigSanity({ index, obbs, options }: IGateContext): IGateResult {
 
     // Check pivot distance to own subtree bounds.
     const subBox = unionBoxesLoop(ownObbs.map((o) => o.aabb));
+    let subDiag = 0;
     if (subBox) {
       const sz = aabbSize(subBox);
-      const diag = Math.hypot(sz[0], sz[1], sz[2]);
-      const limit = Math.max(4, 0.5 * diag);
+      subDiag = Math.hypot(sz[0], sz[1], sz[2]);
+      const limit = Math.max(4, 0.5 * subDiag);
       const dx = Math.max(0, subBox.min[0] - worldPivot[0], worldPivot[0] - subBox.max[0]);
       const dy = Math.max(0, subBox.min[1] - worldPivot[1], worldPivot[1] - subBox.max[1]);
       const dz = Math.max(0, subBox.min[2] - worldPivot[2], worldPivot[2] - subBox.max[2]);
@@ -929,7 +942,7 @@ function gateRigSanity({ index, obbs, options }: IGateContext): IGateResult {
       }
     }
 
-    // Check child group touching parent at rest whose pivot is far (> 2.5u) from parent geometry.
+    // Check child group touching parent at rest whose pivot is far from parent geometry (scale-aware for large bosses).
     if (parentId !== null) {
       const parentObbs = directElementsOf(index, parentId)
         .map((id) => obbs.get(id))
@@ -951,10 +964,11 @@ function gateRigSanity({ index, obbs, options }: IGateContext): IGateResult {
             const d = pointToObbDistance(worldPivot, pObb);
             if (d < minPivotDist) minPivotDist = d;
           }
-          if (minPivotDist > 2.5) {
+          const parentPivotLimit = Math.max(2.5, 0.25 * subDiag);
+          if (minPivotDist > parentPivotLimit) {
             const parentName = nodeName(index, parentId);
             violations.push({
-              message: `Group "${group.name}" touches parent "${parentName}" at rest, but its pivot ${roundVec(worldPivot, 2)} is ${round(minPivotDist, 2)}u from parent geometry (limit 2.5u).`,
+              message: `Group "${group.name}" touches parent "${parentName}" at rest, but its pivot ${roundVec(worldPivot, 2)} is ${round(minPivotDist, 2)}u from parent geometry (limit ${round(parentPivotLimit, 2)}u).`,
               targets: [group.name, parentName],
             });
           }

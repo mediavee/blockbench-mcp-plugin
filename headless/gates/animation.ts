@@ -31,8 +31,8 @@ import {
   coreMinExtent,
   directParentChildGroup,
   elementInflate,
+  isNearJointPivot,
   isNodeActive,
-  JOINT_PIVOT_RADIUS,
   MAX_CLOTHING_INFLATE_ALLOWANCE,
 } from "./geometry";
 import { gateResult, type IGateResult, type IGateViolation, skippedGate } from "./types";
@@ -367,21 +367,21 @@ export function runAnimationGates(doc: IBBModel, options: Partial<IAnimationGate
             const restDepth = restInterpen.get(key) ?? 0;
             if (depth <= restDepth + 0.15) continue;
 
-            // Allow natural rotational joint overlap at direct parent-child hinges (elbows, knees, hips, shoulders)
-            // when the child bone rotates around its joint pivot rather than translating into the parent.
+            // Allow scale-independent rotational flexion at direct parent-child socketed joints (shoulders, elbows,
+            // hips, knees, necks, tails) when the child rotates around its joint without translating into or
+            // burying its body center inside its parent.
             const joint = directParentChildGroup(index, a.group, b.group);
             if (joint) {
+              const minCore = Math.min(coreMinExtent(a.obb, a.inflate), coreMinExtent(b.obb, b.inflate));
               const pos = pose.get(joint.childGroup)?.position;
               const posMag = pos ? Math.hypot(pos[0], pos[1], pos[2]) : 0;
-              if (posMag <= 0.5) {
+              if (posMag <= Math.max(0.5, 0.15 * minCore)) {
                 frameTransforms ??= groupTransforms(index, pose);
                 const childOrigin = index.groups.get(joint.childGroup)?.origin ?? [0, 0, 0];
                 const pivotWorld = apply(frameTransforms(joint.parentGroup), childOrigin);
-                if (pointToObbDistance(pivotWorld, a.obb) <= JOINT_PIVOT_RADIUS && pointToObbDistance(pivotWorld, b.obb) <= JOINT_PIVOT_RADIUS) {
-                  const minCore = Math.min(coreMinExtent(a.obb, a.inflate), coreMinExtent(b.obb, b.inflate));
-                  const maxJointBend = Math.max(settings.interpenetrationDepth, Math.min(2.2, 0.55 * minCore));
-                  if (coreDepth <= maxJointBend) continue;
-                }
+                const centerBuried =
+                  pointToObbDistance(a.obb.center, b.obb) <= 1e-4 || pointToObbDistance(b.obb.center, a.obb) <= 1e-4;
+                if (!centerBuried && isNearJointPivot(pivotWorld, a.obb, b.obb)) continue;
               }
             }
 

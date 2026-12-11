@@ -42,10 +42,10 @@ export const HEADLESS_TOOLS: readonly IRegistrableTool[] = [
 ];
 
 const INSTRUCTIONS = [
-  "Edits, textures, validates, critiques and renders Blockbench .bbmodel files directly on disk without Blockbench, so parallel agents work at full speed.",
-  "Studio loop: 1) bbmodel_create (or bbmodel_info); 2) bbmodel_edit in compact atomic batches using primary/secondary/tertiary mass hierarchy, mirror, duplicate (linear/radial), attach, auto_pivot, add_stack/add_profile/add_sweep, and layout_uv; 3) bbmodel_paint with studio recipes, hue-shifted ramps, edge bevels, ASCII pixel glyphs, and 3D ray-traced AO; 4) animate with set_keyframes (easing presets), mirror_animation, cycle_wave, follow_through, close_loop; 5) bbmodel_validate + bbmodel_validate_animations + bbmodel_review; 6) inspect with bbmodel_contact_sheet (labeled grid + icon scales), bbmodel_uv_map (zero-GPU), bbmodel_filmstrip, and diagnostic modes (silhouette, value, wireframe, uv_checker, texel_density, rig).",
-  "Read MCP resources bbmodel://guides/craft-workflow, bbmodel://guides/pixel-art, bbmodel://guides/animation, and bbmodel://palettes for craft rules and recipe catalogs.",
-  "Pass revision as expected_revision on writes so concurrent edits never collide. Write results carry web_app links (put web_app.url or launcher.file_url in your reply); bbmodel_share_url creates a short public blckbn.ch link; blockbench_launch opens the file in Blockbench desktop.",
+  "Headless Blockbench .bbmodel editor, procedural painter, validator, critic, and WebGPU renderer operating directly on disk.",
+  "Read MCP resources bbmodel://guides/craft-workflow, bbmodel://guides/pixel-art, bbmodel://guides/animation, and bbmodel://palettes before building models.",
+  "Batch mutations atomically with bbmodel_edit (pass revision as expected_revision), validate with bbmodel_validate + bbmodel_validate_animations + bbmodel_review, and inspect visually via bbmodel_contact_sheet / bbmodel_filmstrip / bbmodel_uv_map.",
+  "Write results carry web_app links (include web_app.url or launcher.file_url in replies); bbmodel_share_url creates a short blckbn.ch link; blockbench_launch opens Blockbench desktop.",
 ].join(" ");
 
 /**
